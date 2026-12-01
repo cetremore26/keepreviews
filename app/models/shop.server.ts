@@ -19,6 +19,8 @@ export async function getShopByDomain(domain: string) {
   return db.shop.findUnique({ where: { domain } });
 }
 
+const MARK_CHUNK_SIZE = 1000;
+
 export async function setShopPlan(
   domain: string,
   plan: Plan,
@@ -66,18 +68,29 @@ export async function setShopPlan(
       // admin page load, and repeating "FREE" must not mark anything. Photos
       // already copied into the merchant's own Files stay on their
       // storefront; photos copied later, while on Free, stay hidden until the
-      // shop is on PRO. Going through "Review" lets Postgres use the
-      // (reviewId, ...) index instead of scanning every photo.
+      // shop is on PRO.
+      //
+      // Marked in chunks of review ids rather than with one statement over
+      // the shop's photos: right after a big import the planner's statistics
+      // still describe a table with almost no COPIED rows, so it picks a plan
+      // that rescans the shop's reviews for every photo and the downgrade
+      // runs out of time. A bounded list of ids makes each statement a plain
+      // index lookup whatever the statistics say.
       if (current.plan === "PRO") {
-        await tx.$executeRaw`
-          UPDATE "ReviewPhoto" p
-          SET "keepVisible" = true
-          FROM "Review" r
-          WHERE r."id" = p."reviewId"
-            AND r."shopId" = ${current.id}
-            AND p."copyStatus" = 'COPIED'
-            AND p."keepVisible" = false
-        `;
+        const reviews = await tx.review.findMany({
+          where: { shopId: current.id },
+          select: { id: true },
+        });
+        for (let i = 0; i < reviews.length; i += MARK_CHUNK_SIZE) {
+          await tx.reviewPhoto.updateMany({
+            where: {
+              reviewId: { in: reviews.slice(i, i + MARK_CHUNK_SIZE).map((r) => r.id) },
+              copyStatus: "COPIED",
+              keepVisible: false,
+            },
+            data: { keepVisible: true },
+          });
+        }
       }
 
       return tx.shop.update({ where: { domain }, data });
