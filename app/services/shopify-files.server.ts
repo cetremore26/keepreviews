@@ -17,6 +17,8 @@ export type AdminClient = {
 
 export type CreatedFile =
   | { key: string; fileId: string }
+  // `error` is Shopify's own userError message. It may quote the source URL:
+  // never log it or show it to anyone.
   | { key: string; error: string };
 
 export type FileState = {
@@ -27,22 +29,20 @@ export type FileState = {
   errorDetails: string | null;
 };
 
-/** What a caller needs when createFiles stops half way: files Shopify already
- *  created must not be forgotten, or a retry would copy them a second time. */
-class FilesError extends Error {
-  /** Everything decided before the failure, in input order. */
+/** Every failure that leaves this module. `results` is what createFiles had
+ *  decided before it failed, in input order, so that files Shopify already
+ *  created are not forgotten (a retry would copy them a second time). It is
+ *  empty for the other functions. The message never holds a URL or any detail
+ *  of Shopify's answer. */
+export class FilesError extends Error {
   results: CreatedFile[] = [];
-  /** Keys whose files were not created, because the failure came first. */
-  notAttempted: string[] = [];
-  /** Ids of files that were created but could not be tied to a key or deleted. */
-  unpairedFileIds: string[] = [];
 }
 
 /** Shopify asked us to slow down. Try again later. */
 export class FilesThrottledError extends FilesError {}
 
-/** The app may not use Files (scope missing or revoked, or the session is no
- *  longer valid). Retrying will not help until the merchant acts. */
+/** The app may not use Shopify Files (scope missing or revoked, or the session
+ *  is no longer valid). Retrying will not help until the merchant acts. */
 export class FilesAccessError extends FilesError {}
 
 /** Shopify's limit for fileCreate, fileDelete and nodes(). */
@@ -105,11 +105,11 @@ function kindFromGraphqlErrors(errors: unknown): Kind {
   return null;
 }
 
-/** What admin.graphql throws in production (shopify-app-remix 5 over
- *  shopify-api 14): a Response for an HTTP error (handle-client-error.mjs), or
- *  the library's own error, which a Response never wraps: GraphqlQueryError for
- *  GraphQL errors on a 200, and HttpResponseError for 429 and the like when
- *  called without the Remix wrapper. */
+/** What admin.graphql throws (shopify-app-remix 5 over shopify-api 14).
+ *  authenticate.admin turns an HTTP error into a thrown Response
+ *  (handle-client-error.mjs); unauthenticated.admin has no such wrapper and
+ *  throws the library's HttpResponseError (HttpThrottlingError for 429). A 200
+ *  with GraphQL errors is a GraphqlQueryError in both. */
 function kindFromThrown(error: unknown): Kind {
   if (error instanceof Response) return kindFromStatus(error.status);
   const e = error as {
@@ -121,16 +121,22 @@ function kindFromThrown(error: unknown): Kind {
   );
 }
 
-function filesError(kind: Kind, status?: number): Error {
+function statusOfThrown(error: unknown): number | undefined {
+  if (error instanceof Response) return error.status;
+  const code = (error as { response?: { code?: unknown } } | null)?.response?.code;
+  return typeof code === "number" ? code : undefined;
+}
+
+function filesError(kind: Kind, status?: number): FilesError {
   if (kind === "throttled") return new FilesThrottledError("Shopify is throttling Files requests.");
   if (kind === "access") return new FilesAccessError("The app cannot use Shopify Files.");
   // Deliberately plain: the original error may quote a URL.
-  return new Error(
+  return new FilesError(
     status ? `Shopify Files request failed (HTTP ${status}).` : "Shopify Files request failed.",
   );
 }
 
-/** One GraphQL call, with every failure turned into one of three errors. */
+/** One GraphQL call, with every failure turned into a FilesError. */
 async function request(
   admin: AdminClient,
   query: string,
@@ -140,10 +146,12 @@ async function request(
   try {
     response = await admin.graphql(query, { variables });
   } catch (error) {
-    throw filesError(
-      kindFromThrown(error),
-      error instanceof Response ? error.status : undefined,
-    );
+    // A redirect is how authenticate.admin asks a loader to re-authenticate;
+    // wrapping it would break that.
+    if (error instanceof Response && error.status >= 300 && error.status < 400) {
+      throw error;
+    }
+    throw filesError(kindFromThrown(error), statusOfThrown(error));
   }
 
   const byStatus = kindFromStatus(response.status);
@@ -175,15 +183,18 @@ export async function hasFilesScope(admin: AdminClient): Promise<boolean> {
   return scopes.some((scope) => scope.handle === "write_files");
 }
 
-type FileCreateData = {
-  files: { id: string }[];
-  userErrors: { field: string[] | null; message: string }[];
-};
+type UserError = { field: string[] | null; message: string };
+
+// Both `files` and the payload itself are nullable in the 2026-10 schema.
+type FileCreatePayload = {
+  files: { id: string }[] | null;
+  userErrors: UserError[] | null;
+} | null;
 
 /** Which inputs of a batch the userErrors name, or null when any of them does
  *  not say (then nothing can be paired safely). */
 function failedIndexes(
-  userErrors: FileCreateData["userErrors"],
+  userErrors: UserError[],
   inputCount: number,
 ): Map<number, string> | null {
   const failed = new Map<number, string>();
@@ -207,11 +218,15 @@ async function createChunk(
       alt: ALT_TEXT,
     })),
   });
-  const { files, userErrors } = data.fileCreate as FileCreateData;
+  const payload = data.fileCreate as FileCreatePayload;
+  if (!payload) throw filesError(null);
+  const files = payload.files ?? [];
+  const userErrors = payload.userErrors ?? [];
 
   if (userErrors.length === 0) {
-    // Results come back in input order. If the count is off, which input each
-    // id belongs to is unknown, so do not guess.
+    // Results come back in input order. If the count is off, the files were
+    // most likely created but cannot be tied to their keys, and resubmitting
+    // would copy them twice: fail, and let this chunk report nothing.
     if (files.length !== chunk.length) throw filesError(null);
     chunk.forEach(({ key }, i) => results.push({ key, fileId: files[i].id }));
     return;
@@ -244,29 +259,21 @@ async function createChunk(
       });
       return;
     }
-
-    // Cannot tell which input each file belongs to. Delete them, so that the
-    // resubmission below does not leave every file in the merchant's Files twice.
-    const ids = files.map((file) => file.id);
-    try {
-      await deleteFiles(admin, ids);
-    } catch (error) {
-      if (error instanceof FilesError) error.unpairedFileIds = ids;
-      throw error;
-    }
+    // Otherwise the files cannot be tied to their inputs. They are not
+    // deleted: Shopify refuses to delete files that are not processed yet, and
+    // a duplicate in the merchant's Files loses nothing. Resubmit below.
   }
 
-  // The batch was refused as a whole (or undone): one by one, so one bad URL
-  // does not take the good ones with it.
+  // The batch was refused as a whole (or could not be read): one by one, so
+  // one bad URL does not take the good ones with it.
   for (const input of chunk) await createChunk(admin, [input], results);
 }
 
 /**
  * Asks Shopify to copy each URL into the merchant's Files. Returns one entry
- * per input, in input order. If Shopify throttles us or denies access part way,
- * the thrown FilesThrottledError / FilesAccessError carries `results` (what was
- * decided so far, including the ids of files already created) and
- * `notAttempted` (the keys it never got to), so no file id is lost.
+ * per input, in input order. If a call fails part way, the FilesError carries
+ * `results`: what was decided so far, including the ids of files already
+ * created, so the caller can keep them and retry only the rest.
  */
 export async function createFiles(
   admin: AdminClient,
@@ -276,10 +283,7 @@ export async function createFiles(
   try {
     for (const chunk of chunksOf(inputs)) await createChunk(admin, chunk, results);
   } catch (error) {
-    if (error instanceof FilesError) {
-      error.results = results;
-      error.notAttempted = inputs.slice(results.length).map(({ key }) => key);
-    }
+    if (error instanceof FilesError) error.results = [...results];
     throw error;
   }
   return results;
@@ -322,21 +326,62 @@ export async function readFiles(
   const states = new Map<string, FileState>();
   for (const chunk of chunksOf(ids)) {
     const data = await request(admin, READ_QUERY, { ids: chunk });
-    const nodes: FileNode[] = data.nodes ?? [];
+    // One node per id, in order. Anything else is a broken answer, and calling
+    // every file GONE would make the caller discard good photos.
+    if (!Array.isArray(data.nodes) || data.nodes.length !== chunk.length) {
+      throw filesError(null);
+    }
+    const nodes: FileNode[] = data.nodes;
     chunk.forEach((id, i) => states.set(id, toFileState(nodes[i] ?? null)));
   }
   return states;
 }
 
-export async function deleteFiles(admin: AdminClient, ids: string[]): Promise<void> {
-  for (const chunk of chunksOf(ids)) {
-    const data = await request(admin, DELETE_MUTATION, { fileIds: chunk });
-    const userErrors: { code?: string }[] = data.fileDelete?.userErrors ?? [];
-    // A file that is already gone is what we wanted.
-    const real = userErrors.filter((e) => e.code !== "FILE_DOES_NOT_EXIST");
-    if (real.length > 0) {
-      const codes = [...new Set(real.map((e) => e.code ?? "UNKNOWN"))].join(", ");
-      throw new Error(`Shopify could not delete files (${codes}).`);
+async function deleteChunk(admin: AdminClient, ids: string[]): Promise<void> {
+  const data = await request(admin, DELETE_MUTATION, { fileIds: ids });
+  const payload = data.fileDelete as {
+    deletedFileIds: string[] | null;
+    userErrors: { code?: string }[] | null;
+  } | null;
+  if (!payload) throw filesError(null);
+
+  const userErrors = payload.userErrors ?? [];
+  const others = userErrors.filter((e) => e.code !== "FILE_DOES_NOT_EXIST");
+  if (others.length > 0) {
+    // NON_READY_STATE and FILE_LOCKED land here: the file is still there, so
+    // this is a failure the caller can retry or ignore, not a success.
+    const codes = [...new Set(others.map((e) => e.code ?? "UNKNOWN"))].join(", ");
+    throw new FilesError(`Shopify could not delete files (${codes}).`);
+  }
+
+  if (userErrors.length > 0 && ids.length > 1) {
+    // A missing id may have made Shopify reject the whole call, so do not
+    // trust the answer: ask again, alone, for every id it did not list as
+    // deleted. A single missing id is simply gone.
+    const deleted = new Set(payload.deletedFileIds ?? []);
+    for (const id of ids.filter((id) => !deleted.has(id))) {
+      await deleteChunk(admin, [id]);
     }
   }
+}
+
+/** Deletes files. A file that no longer exists counts as deleted. One chunk
+ *  failing does not stop the others; the worst failure (a redirect first, then
+ *  access, throttling, anything else) is thrown at the end. */
+export async function deleteFiles(admin: AdminClient, ids: string[]): Promise<void> {
+  const failures: unknown[] = [];
+  for (const chunk of chunksOf(ids)) {
+    try {
+      await deleteChunk(admin, chunk);
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (failures.length === 0) return;
+  const rank = (e: unknown) => {
+    if (!(e instanceof FilesError)) return 0;
+    if (e instanceof FilesAccessError) return 1;
+    return e instanceof FilesThrottledError ? 2 : 3;
+  };
+  throw failures.sort((a, b) => rank(a) - rank(b))[0];
 }

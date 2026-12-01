@@ -165,7 +165,7 @@ class FakeGraphqlQueryError extends Error {
 export type FakeFileState = {
   fileStatus: "UPLOADED" | "PROCESSING" | "READY" | "FAILED";
   imageUrl?: string | null;
-  errors?: { code: string; details: string; message: string }[];
+  errors?: { code: string; details: string | null; message: string }[];
 };
 
 export type FakeFile = FakeFileState & {
@@ -203,6 +203,11 @@ export function fakeFilesAdmin(options: { scopes?: string[] } = {}) {
     errorForm: "returned" as FakeErrorForm,
     /** Whether a batch with a refused input still creates the valid ones. */
     createValidInRefusedBatch: false,
+    /** What a fileCreate that created nothing answers for `files`. The 2026-10
+     *  schema allows null, and nobody has seen which one Shopify sends. */
+    rejectedFilesAs: "null" as "null" | "empty",
+    /** A fileDelete with an id that does not exist deletes nothing at all. */
+    rejectWholeDeleteCall: false,
     /** Leave `field` out of userErrors, so the failed input cannot be known. */
     omitUserErrorField: false,
     /** Runs inside fileCreate, before the files exist, with the inputs. */
@@ -283,12 +288,15 @@ export function fakeFilesAdmin(options: { scopes?: string[] } = {}) {
     });
     return {
       fileCreate: {
-        files: created.map((file) => ({
-          id: file.id,
-          fileStatus: "UPLOADED",
-          alt: file.alt,
-          createdAt: "2026-12-01T17:06:28Z",
-        })),
+        files:
+          created.length === 0 && control.rejectedFilesAs === "null"
+            ? null
+            : created.map((file) => ({
+                id: file.id,
+                fileStatus: "UPLOADED",
+                alt: file.alt,
+                createdAt: "2026-12-01T17:06:28Z",
+              })),
         userErrors,
       },
     };
@@ -297,17 +305,26 @@ export function fakeFilesAdmin(options: { scopes?: string[] } = {}) {
   function fileDelete(ids: string[]) {
     const deletedFileIds: string[] = [];
     const userErrors: { field: string[]; message: string; code: string }[] = [];
+    const refuse = (index: number, message: string, code: string) =>
+      userErrors.push({ field: ["fileIds", String(index)], message, code });
+
     ids.forEach((id, index) => {
-      if (files.delete(id)) {
-        deletedFileIds.push(id);
-        deletedIds.push(id);
-      } else {
-        userErrors.push({
-          field: ["fileIds", String(index)],
-          message: "File does not exist.",
-          code: "FILE_DOES_NOT_EXIST",
-        });
+      if (!files.has(id)) refuse(index, "File does not exist.", "FILE_DOES_NOT_EXIST");
+    });
+    // Shopify refuses to delete a file that is not READY or FAILED yet.
+    ids.forEach((id, index) => {
+      const status = files.get(id)?.fileStatus;
+      if (status && status !== "READY" && status !== "FAILED") {
+        refuse(index, "File is not ready.", "NON_READY_STATE");
       }
+    });
+    const refusedIndexes = new Set(userErrors.map((e) => Number(e.field[1])));
+    const wholeCallRejected = control.rejectWholeDeleteCall && userErrors.length > 0;
+    ids.forEach((id, index) => {
+      if (wholeCallRejected || refusedIndexes.has(index)) return;
+      files.delete(id);
+      deletedFileIds.push(id);
+      deletedIds.push(id);
     });
     return { fileDelete: { deletedFileIds, userErrors } };
   }
