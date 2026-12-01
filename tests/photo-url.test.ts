@@ -41,6 +41,34 @@ describe("parsePhotoUrls", () => {
     expect(parsePhotoUrls(raw, 2)).toHaveLength(2);
   });
 
+  describe("size and content limits", () => {
+    const prefix = "https://a.com/";
+    const ascii = (bytes: number) => prefix + "a".repeat(bytes - prefix.length);
+    // "é" is 2 bytes; the prefix is 14 bytes, so 2,048 is reached exactly.
+    const twoByte = (bytes: number) =>
+      prefix + "é".repeat((bytes - prefix.length) / 2);
+
+    it("keeps 2,048 ASCII bytes and drops 2,049", () => {
+      expect(parsePhotoUrls(ascii(2048))).toEqual([ascii(2048)]);
+      expect(parsePhotoUrls(ascii(2049))).toEqual([]);
+    });
+
+    it("counts UTF-8 bytes, not characters", () => {
+      expect(parsePhotoUrls(twoByte(2048))).toEqual([twoByte(2048)]);
+      // 1,017 characters of 2 bytes plus the prefix is 2,048 bytes; one more
+      // character is 2,050 bytes while still far under 2,048 characters.
+      expect(parsePhotoUrls(twoByte(2050))).toEqual([]);
+      expect(parsePhotoUrls(prefix + "写".repeat(700))).toEqual([]);
+    });
+
+    it("drops candidates with control characters", () => {
+      for (const code of [0x00, 0x01, 0x09, 0x1f, 0x7f]) {
+        const bad = `${prefix}a${String.fromCharCode(code)}b.jpg`;
+        expect(parsePhotoUrls(`${bad}|${prefix}ok.jpg`)).toEqual([`${prefix}ok.jpg`]);
+      }
+    });
+  });
+
   it("returns nothing for blank input", () => {
     expect(parsePhotoUrls("  ")).toEqual([]);
   });

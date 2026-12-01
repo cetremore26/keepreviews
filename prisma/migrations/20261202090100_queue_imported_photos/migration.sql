@@ -10,6 +10,12 @@
 -- already exists and would reject the second one. Older imports could store
 -- the same URL twice for a review.
 --
+-- A url over 2,048 bytes is left as it is (NONE, no sourceUrl) and keeps
+-- showing as today: sourceUrl sits in a unique index whose entries are
+-- limited to 2,704 bytes, and one oversized value would make this migration
+-- fail and block the deploy. The importer refuses such URLs for the same
+-- reason.
+--
 -- Idempotent: only rows that are still NONE with no sourceUrl, on IMPORTED
 -- reviews, are touched, and the first run leaves none of those.
 DELETE FROM "ReviewPhoto" p
@@ -18,6 +24,7 @@ WHERE p."reviewId" = r."id"
   AND r."source" = 'IMPORTED'
   AND p."copyStatus" = 'NONE'
   AND p."sourceUrl" IS NULL
+  AND octet_length(p."url") <= 2048
   AND EXISTS (
     SELECT 1
     FROM "ReviewPhoto" older
@@ -37,4 +44,5 @@ FROM "Review" r
 WHERE p."reviewId" = r."id"
   AND r."source" = 'IMPORTED'
   AND p."copyStatus" = 'NONE'
-  AND p."sourceUrl" IS NULL;
+  AND p."sourceUrl" IS NULL
+  AND octet_length(p."url") <= 2048;

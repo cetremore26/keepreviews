@@ -76,6 +76,22 @@ describe("queue_imported_photos data migration", () => {
     expect((await rows(id)).map((p) => p.id)).toEqual([oldest.id]);
   });
 
+  it("leaves a url over 2,048 bytes as it is, so the unique index cannot reject the migration", async () => {
+    const huge = "https://example.com/" + "写".repeat(700);
+    const id = await reviewWithPhotos("IMPORTED", [huge, "u1"]);
+
+    await runStatements(readQueueImportedPhotosMigration());
+
+    const stored = await rows(id);
+    const hugeRow = stored.find((p) => p.url === huge)!;
+    expect(hugeRow).toMatchObject({ sourceUrl: null, copyStatus: "NONE", legacyVisible: false });
+    expect(stored.find((p) => p.url === "u1")).toMatchObject({ copyStatus: "PENDING" });
+
+    // Idempotent: a second run changes nothing.
+    await runStatements(readQueueImportedPhotosMigration());
+    expect(await rows(id)).toHaveLength(2);
+  });
+
   it("does not delete repeats on reviews that were not imported", async () => {
     const id = await reviewWithPhotos("STOREFRONT", ["u3", "u3"]);
 

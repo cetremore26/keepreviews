@@ -6,7 +6,7 @@ import { getPlan, type PlanId } from "../config/plans.server";
 import { MAX_BODY_LENGTH, MAX_NAME_LENGTH } from "./reviews.server";
 import { logAudit } from "../utils/audit-log.server";
 import { normalizeProductId, toProductGid } from "../utils/product-id.server";
-import { MAX_PHOTOS_PER_REVIEW, photoIdentity } from "../utils/photo-url.server";
+import { MAX_PHOTOS_PER_REVIEW, photoIdentity, takeNewPhotoUrls } from "../utils/photo-url.server";
 import {
   composeBody,
   computeDedupeKey,
@@ -355,19 +355,21 @@ interface PreparedRow {
   photoUrls: string[];
 }
 
-/** `existing` first, then whatever `extra` adds that is not the same photo,
- *  up to the per-review cap. */
+// A repeated row's photos are merged into the first one, but not capped at
+// MAX_PHOTOS_PER_REVIEW there: photos already stored for the review count
+// first, so a recoverable photo may still fit after the stored ones are
+// skipped. The merge is bounded anyway, because a file repeating one review
+// thousands of times would otherwise make the chunk's data grow without
+// limit; 4x the cap of distinct photos is more than any real review needs.
+const MAX_MERGED_PHOTOS = 4 * MAX_PHOTOS_PER_REVIEW;
+
+/** `existing` first, then whatever `extra` adds that is not the same photo. */
 function mergePhotoUrls(existing: string[], extra: string[]): string[] {
-  const seen = new Set(existing.map(photoIdentity));
-  const merged = [...existing];
-  for (const url of extra) {
-    if (merged.length >= MAX_PHOTOS_PER_REVIEW) break;
-    const identity = photoIdentity(url);
-    if (seen.has(identity)) continue;
-    seen.add(identity);
-    merged.push(url);
-  }
-  return merged;
+  const known = new Set(existing.map(photoIdentity));
+  return [
+    ...existing,
+    ...takeNewPhotoUrls(known, extra, MAX_MERGED_PHOTOS - existing.length),
+  ];
 }
 
 export async function importReviewsFromCsv(params: {
@@ -664,14 +666,7 @@ export async function importReviewsFromCsv(params: {
                 ),
               );
               const room = MAX_PHOTOS_PER_REVIEW - review.photos.length;
-              const fresh: string[] = [];
-              for (const url of row.photoUrls) {
-                if (fresh.length >= room) break;
-                const identity = photoIdentity(url);
-                if (known.has(identity)) continue;
-                known.add(identity);
-                fresh.push(url);
-              }
+              const fresh = takeNewPhotoUrls(known, row.photoUrls, room);
 
               return fresh.map((url) => ({
                 reviewId: review.id,

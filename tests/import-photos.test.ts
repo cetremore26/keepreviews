@@ -247,6 +247,75 @@ describe("importing photos", () => {
     expect(await storedPhotos()).toHaveLength(0);
   });
 
+  it("keeps the review and the good photos when a photo cell has an unstorable URL", async () => {
+    const hugeCjk = "https://example.com/" + "写".repeat(2000);
+    const withNul = "https://example.com/a b.jpg";
+    const result = await importFile(
+      file(`${hugeCjk}|${withNul}|${photoUrl(1)}`),
+    );
+
+    expect(result.importedCount).toBe(1);
+    expect(result.photosQueued).toBe(1);
+    expect((await storedPhotos()).map((p) => p.url)).toEqual([photoUrl(1)]);
+
+    // And a re-upload does not fail either.
+    const again = await importFile(file(`${hugeCjk}|${photoUrl(1)}`));
+    expect(again.photosQueued).toBe(0);
+  });
+
+  it("does not lose a new photo when the repeated row also lists stored ones", async () => {
+    await importFile(file(""));
+    const review = await db.review.findFirstOrThrow();
+    await db.reviewPhoto.createMany({
+      data: [1, 2, 3].map((n) => ({
+        reviewId: review.id,
+        url: `https://cdn.shopify.com/${n}.jpg`,
+        sourceUrl: photoUrl(n),
+        copyStatus: "COPIED" as const,
+      })),
+    });
+
+    const text = csv(HEADER, [
+      [PRODUCT_A.handle, "5", "ana", "perfect fit", [1, 2, 3].map(photoUrl).join("|")],
+      [
+        PRODUCT_A.handle,
+        "5",
+        "ana",
+        "perfect fit",
+        [1, 2, 3].map((n) => `https://cdn.shopify.com/${n}.jpg`).join("|") +
+          `|${photoUrl(9)}`,
+      ],
+    ]);
+    const result = await importFile(text);
+
+    expect(result.photosQueued).toBe(1);
+    expect((await storedPhotos()).some((p) => p.url === photoUrl(9))).toBe(true);
+  });
+
+  it("merges more than 6 photos across repeated rows, then caps at 6", async () => {
+    const text = csv(HEADER, [
+      [PRODUCT_A.handle, "5", "ana", "perfect fit", [1, 2, 3, 4].map(photoUrl).join("|")],
+      [PRODUCT_A.handle, "5", "ana", "perfect fit", [5, 6, 7, 8].map(photoUrl).join("|")],
+    ]);
+
+    const result = await importFile(text);
+
+    expect(result.photosQueued).toBe(6);
+    expect(await storedPhotos()).toHaveLength(6);
+  });
+
+  it("treats ?v= variants across repeated rows as one photo", async () => {
+    const text = csv(HEADER, [
+      [PRODUCT_A.handle, "5", "ana", "perfect fit", "https://cdn.shopify.com/a.jpg?v=1"],
+      [PRODUCT_A.handle, "5", "ana", "perfect fit", "https://cdn.shopify.com/a.jpg?v=2"],
+    ]);
+
+    const result = await importFile(text);
+
+    expect(result.photosQueued).toBe(1);
+    expect(await storedPhotos()).toHaveLength(1);
+  });
+
   it("counts photos across chunks", async () => {
     const rows = Array.from({ length: 120 }, (_, i) => [
       PRODUCT_A.handle,
