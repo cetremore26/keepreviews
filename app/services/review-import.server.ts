@@ -6,6 +6,7 @@ import { getPlan, type PlanId } from "../config/plans.server";
 import { MAX_BODY_LENGTH, MAX_NAME_LENGTH } from "./reviews.server";
 import { logAudit } from "../utils/audit-log.server";
 import { normalizeProductId, toProductGid } from "../utils/product-id.server";
+import { MAX_PHOTOS_PER_REVIEW, photoIdentity } from "../utils/photo-url.server";
 import {
   composeBody,
   computeDedupeKey,
@@ -93,6 +94,8 @@ export interface ImportResult {
   totalRows: number;
   importedCount: number;
   skippedDuplicateCount: number;
+  /** Photo rows actually inserted, across the whole import. */
+  photosQueued: number;
   errorCount: number;
   errors: RowError[]; // capped, see MAX_ERROR_SUMMARY_ROWS
 }
@@ -352,6 +355,21 @@ interface PreparedRow {
   photoUrls: string[];
 }
 
+/** `existing` first, then whatever `extra` adds that is not the same photo,
+ *  up to the per-review cap. */
+function mergePhotoUrls(existing: string[], extra: string[]): string[] {
+  const seen = new Set(existing.map(photoIdentity));
+  const merged = [...existing];
+  for (const url of extra) {
+    if (merged.length >= MAX_PHOTOS_PER_REVIEW) break;
+    const identity = photoIdentity(url);
+    if (seen.has(identity)) continue;
+    seen.add(identity);
+    merged.push(url);
+  }
+  return merged;
+}
+
 export async function importReviewsFromCsv(params: {
   shopId: string;
   planId: PlanId;
@@ -420,12 +438,13 @@ export async function importReviewsFromCsv(params: {
   const errors: RowError[] = [...rowErrors];
   let importedCount = 0;
   let skippedDuplicateCount = 0;
+  let photosQueued = 0;
 
   // Pass 1 — validate and normalise every row up front, with no database
   // work at all. Rows that can't be saved are reported here; what survives
   // is inserted in chunks below.
   const prepared: PreparedRow[] = [];
-  const seenKeys = new Set<string>();
+  const preparedByKey = new Map<string, PreparedRow>();
 
   for (const row of rows) {
     const legacyId = normalizeProductId(row.productId);
@@ -495,13 +514,18 @@ export async function importReviewsFromCsv(params: {
     // The same review twice inside one file. The database's unique index
     // would catch it anyway, but counting it here keeps the row-by-row
     // report accurate about which upload it came from.
-    if (seenKeys.has(dedupeKey)) {
+    // Its photos are not thrown away with it: the second row may carry
+    // photos the first one lacked, so they are folded into the row already
+    // prepared.
+    const photoUrls = parsePhotoUrls(row.photoUrls);
+    const earlier = preparedByKey.get(dedupeKey);
+    if (earlier) {
       skippedDuplicateCount += 1;
+      earlier.photoUrls = mergePhotoUrls(earlier.photoUrls, photoUrls);
       continue;
     }
-    seenKeys.add(dedupeKey);
 
-    prepared.push({
+    const preparedRow: PreparedRow = {
       rowNumber: row.rowNumber,
       dedupeKey,
       productId: product.id,
@@ -511,8 +535,10 @@ export async function importReviewsFromCsv(params: {
       body,
       sourceCreatedAt,
       sourceReviewUrl: row.sourceReviewUrl || null,
-      photoUrls: plan.features.photosInReviews ? parsePhotoUrls(row.photoUrls) : [],
-    });
+      photoUrls,
+    };
+    preparedByKey.set(dedupeKey, preparedRow);
+    prepared.push(preparedRow);
   }
 
   // Pass 2 — insert. Each chunk's cap check and insert run inside one short
@@ -559,7 +585,7 @@ export async function importReviewsFromCsv(params: {
           }
 
           if (writable.length === 0) {
-            return { insertedKeys: new Set<string>(), attempted: writable, overflow };
+            return { insertedKeys: new Set<string>(), attempted: writable, overflow, photosInserted: 0 };
           }
 
           const created = await tx.review.createManyAndReturn({
@@ -599,31 +625,78 @@ export async function importReviewsFromCsv(params: {
               .filter((key): key is string => key !== null),
           );
 
-          // Photos can't ride along with createManyAndReturn (createMany
-          // can't write nested relations), so they go in as their own bulk
-          // insert against the ids it just returned — same transaction, so a
-          // review is never left visible without the photos that belong to
-          // it.
-          const photoRows = created.flatMap((review) => {
-            const source = writable.find(
-              (row) => row.dedupeKey === review.importDedupeKey,
-            );
-            return (source?.photoUrls ?? []).map((url) => ({
-              reviewId: review.id,
-              url,
-            }));
-          });
+          // Photos are written for every row of the chunk, not only the new
+          // reviews: a review that already exists (a re-upload) may be
+          // missing photos the file now carries. One query reads the chunk's
+          // reviews with their photos, so the cost does not grow per row.
+          // createMany can't write nested relations, so the photos go in as
+          // their own bulk insert, in this same transaction.
+          const withPhotos = writable.filter((row) => row.photoUrls.length > 0);
+          let photosInserted = 0;
 
-          if (photoRows.length > 0) {
-            await tx.reviewPhoto.createMany({ data: photoRows });
+          if (withPhotos.length > 0) {
+            const reviews = await tx.review.findMany({
+              where: {
+                shopId: params.shopId,
+                importDedupeKey: { in: withPhotos.map((row) => row.dedupeKey) },
+              },
+              select: {
+                id: true,
+                importDedupeKey: true,
+                photos: { select: { url: true, sourceUrl: true } },
+              },
+            });
+            const rowsByKey = new Map(withPhotos.map((row) => [row.dedupeKey, row]));
+
+            const photoRows = reviews.flatMap((review) => {
+              const row = rowsByKey.get(review.importDedupeKey ?? "");
+              if (!row) return [];
+
+              // A stored photo counts under both its URL and its original
+              // URL: after a copy, `url` is Shopify's and `sourceUrl` is the
+              // CSV's, and an exported file brings back either. Photos of any
+              // status count toward the cap.
+              const known = new Set(
+                review.photos.flatMap((photo) =>
+                  photo.sourceUrl
+                    ? [photoIdentity(photo.url), photoIdentity(photo.sourceUrl)]
+                    : [photoIdentity(photo.url)],
+                ),
+              );
+              const room = MAX_PHOTOS_PER_REVIEW - review.photos.length;
+              const fresh: string[] = [];
+              for (const url of row.photoUrls) {
+                if (fresh.length >= room) break;
+                const identity = photoIdentity(url);
+                if (known.has(identity)) continue;
+                known.add(identity);
+                fresh.push(url);
+              }
+
+              return fresh.map((url) => ({
+                reviewId: review.id,
+                url,
+                sourceUrl: url,
+                copyStatus: "PENDING" as const,
+              }));
+            });
+
+            if (photoRows.length > 0) {
+              const result = await tx.reviewPhoto.createMany({
+                data: photoRows,
+                skipDuplicates: true,
+              });
+              photosInserted = result.count;
+            }
           }
 
-          return { insertedKeys, attempted: writable, overflow };
+          return { insertedKeys, attempted: writable, overflow, photosInserted };
         },
         { timeout: 30_000, maxWait: 10_000 },
       );
 
       importedCount += outcome.insertedKeys.size;
+      photosQueued += outcome.photosInserted;
       skippedDuplicateCount +=
         outcome.attempted.length - outcome.insertedKeys.size;
 
@@ -704,6 +777,7 @@ export async function importReviewsFromCsv(params: {
     totalRows: rows.length + rowErrors.length,
     importedCount,
     skippedDuplicateCount,
+    photosQueued,
     errorCount: errors.length,
     errors: errors.slice(0, MAX_ERROR_SUMMARY_ROWS),
   };

@@ -1,0 +1,184 @@
+import { afterAll, beforeEach, describe, expect, it } from "vitest";
+import db from "../app/db.server";
+import { importReviewsFromCsv } from "../app/services/review-import.server";
+import { PRODUCT_A, SHOP_DOMAIN, csv, fakeAdmin, resetDatabase } from "./helpers";
+
+let shopId: string;
+
+const HEADER = ["product_handle", "rating", "author_name", "review_text", "photo_urls"];
+
+function importFile(fileText: string, planId: "FREE" | "PRO" = "FREE") {
+  return importReviewsFromCsv({
+    shopId,
+    planId,
+    marketplace: "LOOX",
+    fileText,
+    filename: "reviews.csv",
+    actor: "test@example.com",
+    admin: fakeAdmin(),
+  });
+}
+
+function file(photos: string, author = "ana", text = "perfect fit") {
+  return csv(HEADER, [[PRODUCT_A.handle, "5", author, text, photos]]);
+}
+
+const photoUrl = (n: number) => `https://example.com/photo-${n}.jpg`;
+
+function storedPhotos() {
+  return db.reviewPhoto.findMany({ orderBy: { createdAt: "asc" } });
+}
+
+beforeEach(async () => {
+  await resetDatabase();
+  shopId = (await db.shop.create({ data: { domain: SHOP_DOMAIN } })).id;
+});
+
+afterAll(async () => {
+  await resetDatabase();
+  await db.$disconnect();
+});
+
+describe("importing photos", () => {
+  it("stores photos on Free as pending", async () => {
+    const result = await importFile(file(`${photoUrl(1)}|${photoUrl(2)}`), "FREE");
+
+    expect(result.photosQueued).toBe(2);
+    const photos = await storedPhotos();
+    expect(photos).toHaveLength(2);
+    for (const photo of photos) {
+      expect(photo.copyStatus).toBe("PENDING");
+      expect(photo.sourceUrl).toBe(photo.url);
+      expect(photo.keepVisible).toBe(false);
+      expect(photo.legacyVisible).toBe(false);
+    }
+  });
+
+  it("re-uploading the file adds photos that were missing", async () => {
+    await importFile(file(""));
+    expect(await storedPhotos()).toHaveLength(0);
+
+    const again = await importFile(file(`${photoUrl(1)}|${photoUrl(2)}`));
+
+    expect(again.importedCount).toBe(0);
+    expect(again.skippedDuplicateCount).toBe(1);
+    expect(again.photosQueued).toBe(2);
+    expect(await storedPhotos()).toHaveLength(2);
+  });
+
+  it("re-uploading twice adds nothing", async () => {
+    const photos = `${photoUrl(1)}|${photoUrl(2)}`;
+    await importFile(file(photos));
+    const second = await importFile(file(photos));
+    const third = await importFile(file(photos));
+
+    expect(second.photosQueued).toBe(0);
+    expect(third.photosQueued).toBe(0);
+    expect(await storedPhotos()).toHaveLength(2);
+  });
+
+  it("an exported file does not duplicate a copied photo", async () => {
+    await importFile(file(""));
+    const review = await db.review.findFirstOrThrow();
+    await db.reviewPhoto.create({
+      data: {
+        reviewId: review.id,
+        url: "https://cdn.shopify.com/a.jpg?v=1",
+        sourceUrl: "https://example.com/original.jpg",
+        copyStatus: "COPIED",
+      },
+    });
+
+    const result = await importFile(file("https://cdn.shopify.com/a.jpg?v=2"));
+
+    expect(result.photosQueued).toBe(0);
+    expect(await storedPhotos()).toHaveLength(1);
+  });
+
+  it("recognises a copied photo by the original URL the file still carries", async () => {
+    await importFile(file(""));
+    const review = await db.review.findFirstOrThrow();
+    await db.reviewPhoto.create({
+      data: {
+        reviewId: review.id,
+        url: "https://cdn.shopify.com/a.jpg",
+        sourceUrl: photoUrl(1),
+        copyStatus: "COPIED",
+      },
+    });
+
+    const result = await importFile(file(photoUrl(1)));
+
+    expect(result.photosQueued).toBe(0);
+    expect(await storedPhotos()).toHaveLength(1);
+  });
+
+  it("does not duplicate or change a photo stored by the old app version", async () => {
+    await importFile(file(""));
+    const review = await db.review.findFirstOrThrow();
+    await db.reviewPhoto.create({
+      data: { reviewId: review.id, url: photoUrl(1) },
+    });
+
+    const result = await importFile(file(`${photoUrl(1)}|${photoUrl(2)}`));
+
+    expect(result.photosQueued).toBe(1);
+    const photos = await storedPhotos();
+    expect(photos).toHaveLength(2);
+    const old = photos.find((p) => p.url === photoUrl(1))!;
+    expect(old.sourceUrl).toBeNull();
+    expect(old.copyStatus).toBe("NONE");
+  });
+
+  it("never stores more than 6 photos per review across uploads", async () => {
+    const first = [1, 2, 3, 4].map(photoUrl).join("|");
+    await importFile(file(first));
+    const second = [3, 4, 5, 6, 7, 8].map(photoUrl).join("|");
+    const result = await importFile(file(second));
+
+    expect(result.photosQueued).toBe(2);
+    expect(await storedPhotos()).toHaveLength(6);
+
+    const third = await importFile(file([9, 10].map(photoUrl).join("|")));
+    expect(third.photosQueued).toBe(0);
+    expect(await storedPhotos()).toHaveLength(6);
+  });
+
+  it("merges photos when the same review repeats inside one file", async () => {
+    const text = csv(HEADER, [
+      [PRODUCT_A.handle, "5", "ana", "perfect fit", `${photoUrl(1)}|${photoUrl(2)}`],
+      [PRODUCT_A.handle, "5", "ana", "perfect fit", `${photoUrl(2)}|${photoUrl(3)}`],
+    ]);
+
+    const result = await importFile(text);
+
+    expect(result.importedCount).toBe(1);
+    expect(result.skippedDuplicateCount).toBe(1);
+    expect(result.photosQueued).toBe(3);
+    expect(await db.review.count()).toBe(1);
+    expect(await storedPhotos()).toHaveLength(3);
+  });
+
+  it("a photo problem never blocks the review", async () => {
+    const result = await importFile(file("not a url|ftp://example.com/a.jpg"));
+
+    expect(result.importedCount).toBe(1);
+    expect(result.photosQueued).toBe(0);
+    expect(await storedPhotos()).toHaveLength(0);
+  });
+
+  it("counts photos across chunks", async () => {
+    const rows = Array.from({ length: 120 }, (_, i) => [
+      PRODUCT_A.handle,
+      "5",
+      `author ${i}`,
+      `text ${i}`,
+      photoUrl(i),
+    ]);
+
+    const result = await importFile(csv(HEADER, rows));
+
+    expect(result.importedCount).toBe(120);
+    expect(result.photosQueued).toBe(120);
+  });
+});
