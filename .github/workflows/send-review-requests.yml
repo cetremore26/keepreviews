@@ -1,12 +1,14 @@
-# Zero-cost scheduler for the post-purchase review request emails, since
-# the $20-50/month budget has no room for a dedicated background-job
-# service. Requires two repo secrets: APP_URL (e.g. https://keepreviews.example.com)
+# Backup scheduler for the post-purchase review request emails. The main one
+# is a Render Cron Job every 10 minutes: GitHub delays and drops scheduled
+# runs, and between September and November 2026 only 14-24% of these hourly
+# ones happened. Both can run at once; each email is claimed before it is
+# sent (see review-requests.server.ts). Requires two repo secrets: APP_URL (e.g. https://keepreviews.example.com)
 # and CRON_SECRET (must match the CRON_SECRET env var on the deployed app).
 name: Send review request emails
 
 on:
   schedule:
-    - cron: "0 * * * *" # every hour
+    - cron: "17 * * * *" # every hour, off the busy start of the hour
   workflow_dispatch: {}
 
 jobs:

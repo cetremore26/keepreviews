@@ -272,6 +272,11 @@ model ReviewRequest {
   sentAt      DateTime?
   completedAt DateTime? // set when the customer actually submits a review
 
+  // Not before this moment, even if due. Written right before sending, so an
+  // overlapping run skips the row, and pushed further out when sending fails.
+  // NULL means nobody has tried yet.
+  nextAttemptAt DateTime?
+
   createdAt DateTime @default(now())
 
   @@index([shopId, sendAt, sentAt])

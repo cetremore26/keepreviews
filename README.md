@@ -42,7 +42,7 @@ No AI anywhere in the core product. That is a deliberate product decision, not a
 
 **GDPR compliance** webhooks handle the three mandatory topics for public Shopify apps. This is legally mandated deletion, a different thing from the plan-based guarantee above.
 
-**Scheduled jobs** run on GitHub Actions cron rather than a dedicated worker process, which keeps the whole thing inside a hobby-tier budget.
+**Scheduled jobs** are plain HTTP routes protected by a shared secret, so there is no worker process to run. Review request emails are triggered by a Render Cron Job every 10 minutes, with GitHub Actions as a backup; the daily storage check runs on GitHub Actions alone.
 
 ---
 

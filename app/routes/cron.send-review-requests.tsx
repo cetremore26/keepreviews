@@ -3,10 +3,10 @@ import { sendDueReviewRequests } from "../services/review-requests.server";
 import { verifyCronSecret } from "../utils/cron-auth.server";
 
 /**
- * Triggered by an external scheduler (e.g. a free GitHub Actions cron, or
- * cron-job.org) hitting this URL every hour with the shared secret — there
- * is no billed background-job infra in the $20-50/month budget, so we don't
- * run our own scheduler process. Protected by a constant-time comparison
+ * Triggered by a Render Cron Job every 10 minutes, with GitHub Actions as an
+ * hourly backup (see .github/workflows/send-review-requests.yml). Safe to
+ * call from both at once: each email is claimed before it is sent.
+ * Protected by a constant-time comparison
  * against CRON_SECRET so this can't be triggered by a stranger to spam
  * customers or exhaust the email quota.
  */
