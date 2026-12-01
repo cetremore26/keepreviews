@@ -120,7 +120,7 @@ export const readNormalizeProductIdMigration = () =>
 export const readQueueImportedPhotosMigration = (): string[] =>
   readMigration("_queue_imported_photos")
     .replace(/^--.*$/gm, "")
-    .split(/;s*$/m)
+    .split(/;\s*$/m)
     .map((statement) => statement.trim())
     .filter(Boolean);
 

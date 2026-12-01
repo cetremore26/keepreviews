@@ -270,7 +270,8 @@ model ReviewPhoto {
   // never take it away.
   keepVisible Boolean @default(false)
   // Photos already served from their source URL before the copy feature
-  // existed stay visible until they are copied.
+  // existed. They stay visible after copying too, on every plan: a shop
+  // that was showing them must not lose them.
   legacyVisible Boolean @default(false)
 
   createdAt DateTime @default(now())

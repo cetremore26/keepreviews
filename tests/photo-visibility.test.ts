@@ -49,6 +49,7 @@ describe("photos on the storefront across plan changes", () => {
     url: string;
     copyStatus?: PhotoCopyStatus;
     legacyVisible?: boolean;
+    createdAt?: Date;
   }) {
     return db.reviewPhoto.create({ data: { reviewId, ...data } });
   }
@@ -162,7 +163,7 @@ describe("photos on the storefront across plan changes", () => {
 
     // Another request holds the row and is mid-way through the downgrade.
     await db.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT "id" FROM "Shop" WHERE "domain" = ${SHOP_DOMAIN} FOR UPDATE`;
+      await tx.$queryRaw`SELECT "id" FROM "Shop" WHERE "domain" = ${SHOP_DOMAIN} FOR NO KEY UPDATE`;
       pending = setShopPlan(SHOP_DOMAIN, "FREE");
       await new Promise((resolve) => setTimeout(resolve, 500));
       await tx.shop.update({ where: { domain: SHOP_DOMAIN }, data: { plan: "FREE" } });
@@ -176,7 +177,31 @@ describe("photos on the storefront across plan changes", () => {
     ).toBe(false);
   });
 
-  it("a downgrade racing a first-ever call still creates one shop", async () => {
+  it("a FREE write is not blocked by a review being inserted for the shop", async () => {
+    await startOn("PRO");
+    const photo = await addPhoto({ url: "https://cdn.example.com/a.jpg", copyStatus: "COPIED" });
+    const shop = await db.shop.findUniqueOrThrow({ where: { domain: SHOP_DOMAIN } });
+    let outcome: string | undefined;
+
+    // An import or a storefront submission in flight: the uncommitted insert
+    // holds a KEY SHARE lock on the shop row until it commits.
+    await db.$transaction(async (tx) => {
+      await tx.review.create({
+        data: { shopId: shop.id, productId: PRODUCT_A.numericId, rating: 4, authorName: "Bo", body: "x" },
+      });
+      outcome = await Promise.race([
+        setShopPlan(SHOP_DOMAIN, "FREE").then(() => "done"),
+        new Promise<string>((resolve) => setTimeout(() => resolve("blocked"), 3000)),
+      ]);
+    });
+
+    expect(outcome).toBe("done");
+    expect(
+      (await db.reviewPhoto.findUniqueOrThrow({ where: { id: photo.id } })).keepVisible,
+    ).toBe(true);
+  });
+
+  it("two first-ever FREE calls create exactly one shop", async () => {
     const results = await Promise.allSettled([
       setShopPlan(SHOP_DOMAIN, "FREE"),
       setShopPlan(SHOP_DOMAIN, "FREE"),
@@ -184,6 +209,24 @@ describe("photos on the storefront across plan changes", () => {
 
     expect(results.map((r) => r.status)).toEqual(["fulfilled", "fulfilled"]);
     expect(await db.shop.count()).toBe(1);
+  });
+
+  it("keeps a review's photos in the order they were added after one is updated", async () => {
+    await startOn("PRO");
+    const at = (n: number) => new Date(2026, 0, 1, 0, 0, n);
+    const first = await addPhoto({ url: "https://cdn.example.com/1.jpg", createdAt: at(1) });
+    await addPhoto({ url: "https://cdn.example.com/2.jpg", createdAt: at(2) });
+    await addPhoto({ url: "https://cdn.example.com/3.jpg", createdAt: at(3) });
+
+    // Updating a row moves it in the table, which is where an unordered read
+    // would start returning it last.
+    await db.reviewPhoto.update({ where: { id: first.id }, data: { copyStatus: "COPIED" } });
+
+    expect(await photoUrls()).toEqual([
+      "https://cdn.example.com/1.jpg",
+      "https://cdn.example.com/2.jpg",
+      "https://cdn.example.com/3.jpg",
+    ]);
   });
 
   it("a pending photo is not served", async () => {
