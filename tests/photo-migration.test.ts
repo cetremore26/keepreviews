@@ -76,6 +76,14 @@ describe("queue_imported_photos data migration", () => {
     expect((await rows(id)).map((p) => p.id)).toEqual([oldest.id]);
   });
 
+  it("does not delete repeats on reviews that were not imported", async () => {
+    const id = await reviewWithPhotos("STOREFRONT", ["u3", "u3"]);
+
+    await runStatements(readQueueImportedPhotosMigration());
+
+    expect((await rows(id)).map((p) => p.url)).toEqual(["u3", "u3"]);
+  });
+
   it("is idempotent, and does not requeue a photo that has moved on", async () => {
     const id = await reviewWithPhotos("IMPORTED", ["u1", "u2"]);
     const migrate = readQueueImportedPhotosMigration();

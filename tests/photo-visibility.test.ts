@@ -130,8 +130,60 @@ describe("photos on the storefront across plan changes", () => {
   });
 
   it("creates the shop when the plan arrives first", async () => {
-    await setShopPlan(SHOP_DOMAIN, "FREE");
+    expect(await db.shop.count()).toBe(0);
+
+    const shop = await setShopPlan(SHOP_DOMAIN, "PRO", { subscriptionId: "sub_1" });
+
+    expect(await db.shop.count()).toBe(1);
+    expect(shop).toMatchObject({ domain: SHOP_DOMAIN, plan: "PRO", subscriptionId: "sub_1" });
+  });
+
+  it("two concurrent downgrades neither fail nor deadlock", async () => {
+    await startOn("PRO");
+    const photo = await addPhoto({ url: "https://cdn.example.com/a.jpg", copyStatus: "COPIED" });
+
+    const results = await Promise.allSettled([
+      setShopPlan(SHOP_DOMAIN, "FREE"),
+      setShopPlan(SHOP_DOMAIN, "FREE"),
+    ]);
+
+    expect(results.map((r) => r.status)).toEqual(["fulfilled", "fulfilled"]);
     expect((await db.shop.findUniqueOrThrow({ where: { domain: SHOP_DOMAIN } })).plan).toBe("FREE");
+    expect(
+      (await db.reviewPhoto.findUniqueOrThrow({ where: { id: photo.id } })).keepVisible,
+    ).toBe(true);
+    expect(await photoUrls()).toEqual(["https://cdn.example.com/a.jpg"]);
+  });
+
+  it("reads the plan only after taking the shop row lock", async () => {
+    await startOn("PRO");
+    const photo = await addPhoto({ url: "https://cdn.example.com/a.jpg", copyStatus: "COPIED" });
+    let pending: Promise<unknown> = Promise.resolve();
+
+    // Another request holds the row and is mid-way through the downgrade.
+    await db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "Shop" WHERE "domain" = ${SHOP_DOMAIN} FOR UPDATE`;
+      pending = setShopPlan(SHOP_DOMAIN, "FREE");
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      await tx.shop.update({ where: { domain: SHOP_DOMAIN }, data: { plan: "FREE" } });
+    });
+    await pending;
+
+    // It saw FREE once the lock was released, so it was not a PRO to FREE
+    // transition and marked nothing.
+    expect(
+      (await db.reviewPhoto.findUniqueOrThrow({ where: { id: photo.id } })).keepVisible,
+    ).toBe(false);
+  });
+
+  it("a downgrade racing a first-ever call still creates one shop", async () => {
+    const results = await Promise.allSettled([
+      setShopPlan(SHOP_DOMAIN, "FREE"),
+      setShopPlan(SHOP_DOMAIN, "FREE"),
+    ]);
+
+    expect(results.map((r) => r.status)).toEqual(["fulfilled", "fulfilled"]);
+    expect(await db.shop.count()).toBe(1);
   });
 
   it("a pending photo is not served", async () => {
