@@ -34,12 +34,30 @@ export async function setShopPlan(
     planUpdatedAt: new Date(),
   };
 
-  // Upsert rather than update: a billing webhook can in principle arrive
-  // before any admin page load has created the Shop row.
-  return db.shop.upsert({
-    where: { domain },
-    create: { domain, ...data },
-    update: data,
+  // One transaction with the shop row locked, so two plan changes arriving
+  // together (a webhook and an admin page load) can't both read the old plan
+  // and both, or neither, mark photos.
+  return db.$transaction(async (tx) => {
+    // A billing webhook can in principle arrive before any admin page load
+    // has created the Shop row, so create it if it is missing first.
+    await tx.shop.createMany({ data: [{ domain }], skipDuplicates: true });
+
+    const [current] = await tx.$queryRaw<{ id: string; plan: Plan }[]>`
+      SELECT "id", "plan" FROM "Shop" WHERE "domain" = ${domain} FOR UPDATE
+    `;
+
+    // Only a real PRO to FREE transition counts: the sync runs on every admin
+    // page load, and repeating "FREE" must not mark anything. Photos already
+    // copied into the merchant's own Files stay on their storefront; photos
+    // copied later, while on Free, stay hidden until the shop is on PRO.
+    if (current.plan === "PRO" && plan === "FREE") {
+      await tx.reviewPhoto.updateMany({
+        where: { copyStatus: "COPIED", review: { shopId: current.id } },
+        data: { keepVisible: true },
+      });
+    }
+
+    return tx.shop.update({ where: { domain }, data });
   });
 }
 

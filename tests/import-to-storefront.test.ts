@@ -3,7 +3,6 @@ import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import db from "../app/db.server";
 import { importReviewsFromCsv } from "../app/services/review-import.server";
 import { setReviewStatus } from "../app/services/reviews.server";
-import { loader as proxyLoader } from "../app/routes/apps.proxy";
 import { action as submitAction } from "../app/routes/apps.proxy.submit";
 import {
   PRODUCT_A,
@@ -14,6 +13,7 @@ import {
   readNormalizeProductIdMigration,
   resetDatabase,
   signedProxyUrl,
+  widgetFetch,
 } from "./helpers";
 
 /**
@@ -42,22 +42,6 @@ async function importCsv(fileText: string) {
     actor: "test@example.com",
     admin: fakeAdmin(),
   });
-}
-
-/** What the storefront widget does: GET the proxy with {{ product.id }}. */
-async function widgetFetch(productId: string) {
-  const url = signedProxyUrl("/apps/proxy", { product_id: productId });
-  const response = await proxyLoader({
-    request: new Request(url),
-    params: {},
-    context: {},
-  } as never);
-  expect(response.status).toBe(200);
-  return (await response.json()) as {
-    reviews: { id: string; rating: number; authorName: string; body: string }[];
-    averageRating: number;
-    totalApprovedCount: number;
-  };
 }
 
 /** What the widget's "write a review" form does. */

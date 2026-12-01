@@ -1,7 +1,9 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { expect } from "vitest";
 import db from "../app/db.server";
+import { loader as proxyLoader } from "../app/routes/apps.proxy";
 
 export const SHOP_DOMAIN = "keepreviews-test.myshopify.com";
 
@@ -101,13 +103,50 @@ export async function resetDatabase() {
   await db.shop.deleteMany();
 }
 
-/** The SQL of the data migration under test, read from the repo so the test
- *  runs the file production will run rather than a copy of it. */
-export function readNormalizeProductIdMigration(): string {
+/** The SQL of a migration under test, read from the repo so the test runs the
+ *  file production will run rather than a copy of it. */
+function readMigration(nameSuffix: string): string {
   const root = path.join(process.cwd(), "prisma", "migrations");
-  const folder = fs
-    .readdirSync(root)
-    .find((name) => name.endsWith("_normalize_review_product_id"));
-  if (!folder) throw new Error("normalize_review_product_id migration not found");
+  const folder = fs.readdirSync(root).find((name) => name.endsWith(nameSuffix));
+  if (!folder) throw new Error(`${nameSuffix} migration not found`);
   return fs.readFileSync(path.join(root, folder, "migration.sql"), "utf8");
+}
+
+export const readNormalizeProductIdMigration = () =>
+  readMigration("_normalize_review_product_id");
+
+/** The queue migration holds two statements and a prepared statement takes
+ *  one, so they come back separately, in file order. */
+export const readQueueImportedPhotosMigration = (): string[] =>
+  readMigration("_queue_imported_photos")
+    .replace(/^--.*$/gm, "")
+    .split(/;s*$/m)
+    .map((statement) => statement.trim())
+    .filter(Boolean);
+
+/** Runs a migration's statements one after another. */
+export async function runStatements(statements: string[]) {
+  for (const statement of statements) await db.$executeRawUnsafe(statement);
+}
+
+/** What the storefront widget does: GET the proxy with {{ product.id }}. */
+export async function widgetFetch(productId: string) {
+  const url = signedProxyUrl("/apps/proxy", { product_id: productId });
+  const response = await proxyLoader({
+    request: new Request(url),
+    params: {},
+    context: {},
+  } as never);
+  expect(response.status).toBe(200);
+  return (await response.json()) as {
+    reviews: {
+      id: string;
+      rating: number;
+      authorName: string;
+      body: string;
+      photoUrls: string[];
+    }[];
+    averageRating: number;
+    totalApprovedCount: number;
+  };
 }
