@@ -7,9 +7,13 @@ let shopId: string;
 
 const HEADER = ["product_handle", "rating", "author_name", "review_text", "photo_urls"];
 
-function importFile(fileText: string, planId: "FREE" | "PRO" = "FREE") {
+function importFile(
+  fileText: string,
+  planId: "FREE" | "PRO" = "FREE",
+  targetShopId?: string,
+) {
   return importReviewsFromCsv({
-    shopId,
+    shopId: targetShopId ?? shopId,
     planId,
     marketplace: "LOOX",
     fileText,
@@ -111,6 +115,82 @@ describe("importing photos", () => {
 
     expect(result.photosQueued).toBe(0);
     expect(await storedPhotos()).toHaveLength(1);
+  });
+
+  it("ignores the v parameter when matching the original URL", async () => {
+    await importFile(file(""));
+    const review = await db.review.findFirstOrThrow();
+    await db.reviewPhoto.create({
+      data: {
+        reviewId: review.id,
+        url: "https://cdn.shopify.com/a.jpg",
+        sourceUrl: "https://photos.example.com/a.jpg?v=1",
+        copyStatus: "COPIED",
+      },
+    });
+
+    const result = await importFile(file("https://photos.example.com/a.jpg?v=2"));
+
+    expect(result.photosQueued).toBe(0);
+    expect(await storedPhotos()).toHaveLength(1);
+  });
+
+  it("counts a stored photo the file brings back toward the cap", async () => {
+    await importFile(file(""));
+    const review = await db.review.findFirstOrThrow();
+    await db.reviewPhoto.createMany({
+      data: [
+        {
+          reviewId: review.id,
+          url: "https://cdn.shopify.com/a.jpg",
+          sourceUrl: "https://photos.example.com/a.jpg?v=1",
+          copyStatus: "COPIED" as const,
+        },
+        ...[1, 2, 3, 4].map((n) => ({
+          reviewId: review.id,
+          url: photoUrl(n),
+          sourceUrl: photoUrl(n),
+          copyStatus: "PENDING" as const,
+        })),
+      ],
+    });
+
+    const result = await importFile(
+      file(`https://photos.example.com/a.jpg?v=2|${photoUrl(8)}|${photoUrl(9)}`),
+    );
+
+    expect(result.photosQueued).toBe(1);
+    const photos = await storedPhotos();
+    expect(photos).toHaveLength(6);
+    expect(photos.some((p) => p.url === photoUrl(8))).toBe(true);
+    expect(photos.some((p) => p.url === photoUrl(9))).toBe(false);
+  });
+
+  it("never reads or writes another shop's review", async () => {
+    // The dedupe key hashes the shop id, so two shops never share one in
+    // practice; the key is forced equal here to prove the query is scoped by
+    // shop on its own.
+    await importFile(file(""));
+    const mine = await db.review.findFirstOrThrow();
+    const other = await db.shop.create({ data: { domain: "other.myshopify.com" } });
+    const theirs = await db.review.create({
+      data: {
+        shopId: other.id,
+        productId: mine.productId,
+        rating: 5,
+        authorName: "bob",
+        body: "unrelated",
+        status: "APPROVED",
+        source: "IMPORTED",
+        importDedupeKey: mine.importDedupeKey,
+      },
+    });
+
+    const result = await importFile(file(photoUrl(1)));
+
+    expect(result.photosQueued).toBe(1);
+    expect(await db.reviewPhoto.count({ where: { reviewId: theirs.id } })).toBe(0);
+    expect(await db.reviewPhoto.count({ where: { reviewId: mine.id } })).toBe(1);
   });
 
   it("does not duplicate or change a photo stored by the old app version", async () => {
