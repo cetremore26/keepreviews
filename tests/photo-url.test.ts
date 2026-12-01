@@ -61,6 +61,14 @@ describe("parsePhotoUrls", () => {
       expect(parsePhotoUrls(prefix + "写".repeat(700))).toEqual([]);
     });
 
+    it("drops lone surrogates and keeps valid pairs", () => {
+      const ok = `${prefix}ok.jpg`;
+      expect(parsePhotoUrls(`${prefix}a\ud83db.jpg|${ok}`)).toEqual([ok]);
+      expect(parsePhotoUrls(`${prefix}a\ude00b.jpg|${ok}`)).toEqual([ok]);
+      const emoji = `${prefix}\ud83d\ude00.jpg`;
+      expect(parsePhotoUrls(emoji)).toEqual([emoji]);
+    });
+
     it("drops candidates with control characters", () => {
       for (const code of [0x00, 0x01, 0x09, 0x1f, 0x7f]) {
         const bad = `${prefix}a${String.fromCharCode(code)}b.jpg`;

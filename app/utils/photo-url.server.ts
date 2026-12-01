@@ -23,6 +23,23 @@ function hasControlCharacter(value: string): boolean {
   return false;
 }
 
+// A lone surrogate half cannot be encoded as UTF-8, so Postgres rejects the
+// value. (String.prototype.isWellFormed would do this, but the project's
+// TypeScript lib stops at ES2022.)
+function hasLoneSurrogate(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) i++;
+      else return true;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function parseHttpUrl(value: string): URL | null {
   try {
     const url = new URL(value);
@@ -52,6 +69,7 @@ export function parsePhotoUrls(raw: string, limit = MAX_PHOTOS_PER_REVIEW): stri
     if (candidate.length > MAX_URL_LENGTH) continue;
     if (Buffer.byteLength(candidate, "utf8") > MAX_URL_BYTES) continue;
     if (hasControlCharacter(candidate)) continue;
+    if (hasLoneSurrogate(candidate)) continue;
     if (!parseHttpUrl(candidate)) continue;
     urls.add(candidate);
   }

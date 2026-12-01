@@ -249,7 +249,7 @@ describe("importing photos", () => {
 
   it("keeps the review and the good photos when a photo cell has an unstorable URL", async () => {
     const hugeCjk = "https://example.com/" + "写".repeat(2000);
-    const withNul = "https://example.com/a b.jpg";
+    const withNul = "https://example.com/a\u0000b.jpg";
     const result = await importFile(
       file(`${hugeCjk}|${withNul}|${photoUrl(1)}`),
     );

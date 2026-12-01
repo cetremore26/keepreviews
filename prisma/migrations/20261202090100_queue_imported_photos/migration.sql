@@ -16,8 +16,9 @@
 -- fail and block the deploy. The importer refuses such URLs for the same
 -- reason.
 --
--- Idempotent: only rows that are still NONE with no sourceUrl, on IMPORTED
--- reviews, are touched, and the first run leaves none of those.
+-- Idempotent: only rows that are still NONE with no sourceUrl and a url of at
+-- most 2,048 bytes, on IMPORTED reviews, are touched, and the first run
+-- leaves none of those. Oversized rows stay NONE, as described above.
 DELETE FROM "ReviewPhoto" p
 USING "Review" r
 WHERE p."reviewId" = r."id"
