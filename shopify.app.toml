@@ -76,5 +76,12 @@ url = "https://keepreviews.c3lect.com/apps/proxy"
 subpath = "reviews"
 prefix = "apps"
 
+# External servers our storefront widget contacts. Required by Shopify from
+# 2026-12-08. Only review photos count: the widget's JS/CSS are served by
+# Shopify, and review data goes through the app proxy on the shop's own domain.
+# Must match SUPABASE_URL in production (see app/services/storage.server.ts).
+[network_access]
+allowed_sources = [ "https://tneopqkbocmdtbiqlvkc.supabase.co" ]
+
 [build]
 automatically_update_urls_on_dev = true
