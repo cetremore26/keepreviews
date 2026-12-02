@@ -16,7 +16,8 @@ export default function Privacy() {
       <h2>Data collected from your store</h2>
       <p>
         When you install KeepReviews, Shopify grants the app access to your
-        store's product and order data through the following API scopes (write_files only if you allow it later):
+        store's product and order data through the scopes below; write_files,
+        for your store's Files, is granted only if you allow it later:
       </p>
       <ul>
         <li>
