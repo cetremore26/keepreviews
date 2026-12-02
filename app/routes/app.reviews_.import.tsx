@@ -72,7 +72,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   const batches = await listRecentImportBatches(shop.id);
   // Read here too, so the photo card is right on first paint; its polls then
   // go to the progress route, which also starts the copies.
-  const photos = await photoStatus(shop.id, await readFilesGrant(scopes));
+  const photos = await photoStatus(shop, await readFilesGrant(scopes));
 
   return {
     plan: getPlan(shop.plan),

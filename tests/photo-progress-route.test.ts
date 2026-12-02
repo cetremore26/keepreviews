@@ -37,7 +37,12 @@ async function review(shop = shopId, data: Partial<Prisma.ReviewUncheckedCreateI
   return created.id;
 }
 
-async function photo(reviewId: string, copyStatus: PhotoCopyStatus, lastError?: string) {
+async function photo(
+  reviewId: string,
+  copyStatus: PhotoCopyStatus,
+  lastError?: string,
+  data: Partial<Prisma.ReviewPhotoUncheckedCreateInput> = {},
+) {
   const url = `https://example.com/photo-${++sequence}.jpg`;
   const created = await db.reviewPhoto.create({
     data: {
@@ -48,6 +53,7 @@ async function photo(reviewId: string, copyStatus: PhotoCopyStatus, lastError?: 
       lastError: lastError ?? null,
       attempts: copyStatus === "FAILED" ? 5 : 0,
       createdAt: new Date(Date.UTC(2026, 11, 1, 10, 0, sequence)),
+      ...data,
     },
   });
   return created.id;
@@ -95,6 +101,9 @@ beforeEach(async () => {
 
 afterEach(() => vi.restoreAllMocks());
 
+/** The session's shop as the status needs it, on Pro unless asked otherwise. */
+const pro = (id = shopId) => ({ id, plan: "PRO" as const });
+
 afterAll(async () => {
   await resetDatabase();
   await db.$disconnect();
@@ -110,12 +119,20 @@ describe("photoStatus", () => {
     // Another shop's photos count for nothing here.
     await photo(await review(otherShopId), "PENDING");
 
-    const status = await photoStatus(shopId, true);
-    expect(status.progress).toEqual({ total: 4, saved: 1, waiting: 2, failed: 1, sources: ["LOOX"] });
+    const status = await photoStatus(pro(), true);
+    expect(status.progress).toEqual({
+      total: 4,
+      saved: 1,
+      waiting: 2,
+      failed: 1,
+      proOnly: 1,
+      sources: ["LOOX"],
+    });
     expect(status.card).toEqual({
       kind: "saving",
       title: "1 of 4 photos saved to your Shopify Files",
       warning: "Don't uninstall Loox yet: 2 photos still live there.",
+      note: null,
     });
     expect(status.failures).toBeUndefined();
   });
@@ -124,14 +141,14 @@ describe("photoStatus", () => {
     await photo(await review(), "PENDING");
     await photo(await review(shopId, { importMarketplace: "JUDGE_ME" }), "PENDING");
 
-    const { card } = await photoStatus(shopId, true);
+    const { card } = await photoStatus(pro(), true);
     expect(card.warning).toBe("Don't uninstall your previous app yet: 2 photos still live there.");
   });
 
   it("asks for the permission when it is not known to be granted", async () => {
     await photo(await review(), "PENDING");
-    expect((await photoStatus(shopId, false)).card.kind).toBe("needs-permission");
-    expect((await photoStatus(shopId, null)).card.kind).toBe("needs-permission");
+    expect((await photoStatus(pro(), false)).card.kind).toBe("needs-permission");
+    expect((await photoStatus(pro(), null)).card.kind).toBe("needs-permission");
   });
 
   it("lists the shop's failures only when asked, without a single URL", async () => {
@@ -140,7 +157,7 @@ describe("photoStatus", () => {
     await photo(id, "COPIED");
     await photo(await review(otherShopId, { authorName: "Bea" }), "FAILED", GONE_REASON);
 
-    const status = await photoStatus(shopId, true, { failures: true });
+    const status = await photoStatus(pro(), true, { failures: true });
     expect(status.card.kind).toBe("problems");
     expect(status.failures).toEqual([
       { id: expect.any(String), author: "Ana", productTitle: "Linen Shirt", reason: GONE_REASON },
@@ -255,6 +272,45 @@ describe("the progress route", () => {
     expect(status.card.title).not.toMatch(/^All /);
     // Unknown is not "no": the runner checks for itself before copying.
     expect(mocks.startPhotoCopies).toHaveBeenCalledWith(SHOP_DOMAIN);
+  });
+
+  it("speaks of the previous app for photos from an unnamed review app", async () => {
+    signedIn(granted(["write_files"]));
+    await photo(await review(shopId, { importMarketplace: "OTHER" }), "PENDING");
+    await photo(await review(shopId, { importMarketplace: "OTHER" }), "PENDING");
+
+    expect((await get()).card.warning).toBe(
+      "Don't uninstall your previous app yet: 2 photos still live there.",
+    );
+  });
+
+  it("says nothing of uninstalling for photos from a marketplace", async () => {
+    signedIn(granted(["write_files"]));
+    await photo(await review(shopId, { importMarketplace: "ALIEXPRESS" }), "PENDING");
+
+    expect((await get()).card.warning).toBe("1 photo still lives only at its original address.");
+  });
+
+  it("tells a shop on Free that the photos it saved appear on the Pro plan", async () => {
+    signedIn(granted(["write_files"]));
+    const id = await review();
+    // Kept from a downgrade, and shown before copying existed: both on show.
+    await photo(id, "COPIED", undefined, { keepVisible: true });
+    await photo(id, "COPIED", undefined, { legacyVisible: true });
+    expect((await get()).card).toMatchObject({ kind: "done", note: null });
+
+    // Copied while on Free: on show only once the shop is on Pro.
+    await photo(id, "COPIED");
+    const status = await get();
+    expect(status.progress.proOnly).toBe(1);
+    expect(status.card).toMatchObject({
+      kind: "done",
+      title: "All 3 photos are saved in your Shopify Files.",
+      note: "They appear on your storefront on the Pro plan.",
+    });
+
+    await db.shop.update({ where: { id: shopId }, data: { plan: "PRO" } });
+    expect((await get()).card.note).toBeNull();
   });
 
   it("lists the failures when asked for them", async () => {

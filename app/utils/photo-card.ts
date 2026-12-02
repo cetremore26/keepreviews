@@ -1,4 +1,6 @@
+import type { Plan } from "@prisma/client";
 import type { PhotoProgress } from "../services/photo-copy.server";
+import { isMarketplace, sourceLabel } from "./import-sources";
 
 /**
  * What the import page tells the merchant about their imported photos. Read
@@ -13,26 +15,48 @@ export type PhotoCard = {
   kind: "hidden" | "needs-permission" | "saving" | "problems" | "done";
   title: string;
   warning: string | null;
+  /** A line under the title, for what the title alone would overstate. */
+  note: string | null;
 };
 
 const photos = (count: number) => `${count} ${count === 1 ? "photo" : "photos"}`;
 
-/** `sourceName` is the app the photos came from, or null when they came from
- *  more than one (or one we have no name for). */
-export function photoCard(
-  progress: PhotoProgress,
-  granted: boolean,
-  sourceName: string | null,
-): PhotoCard {
-  const { total, saved, waiting, failed } = progress;
-  if (total === 0) return { kind: "hidden", title: "", warning: null };
+/** The review apps the warning may name: the two a merchant picks by name.
+ *  "Another review app" is the dropdown's label, not a name, and the other
+ *  apps' values have no label at all. */
+const NAMED_APPS = new Set(["JUDGE_ME", "LOOX"]);
 
-  const warning =
-    waiting > 0
-      ? `Don't uninstall ${sourceName ?? "your previous app"} yet: ${photos(waiting)} still ${
-          waiting === 1 ? "lives" : "live"
-        } there.`
-      : null;
+/**
+ * The warning while photos are waiting, from the sources of the unsaved ones.
+ * An app is named only when every unsaved photo came from it. Photos from
+ * marketplaces only have no app behind them to uninstall: what matters there
+ * is that they are still served from the marketplace's address.
+ */
+export function photoWarning(sources: readonly string[], waiting: number): string | null {
+  if (waiting === 0) return null;
+  const one = waiting === 1;
+  if (sources.length > 0 && sources.every(isMarketplace)) {
+    return `${photos(waiting)} still ${one ? "lives" : "live"} only at ${
+      one ? "its" : "their"
+    } original address.`;
+  }
+  const app =
+    sources.length === 1 && NAMED_APPS.has(sources[0])
+      ? sourceLabel(sources[0])
+      : "your previous app";
+  return `Don't uninstall ${app} yet: ${photos(waiting)} still ${one ? "lives" : "live"} there.`;
+}
+
+/** `plan` is the shop's: on Free, a photo copied there is not shown until the
+ *  shop is on Pro, so "saved" alone would promise more than the storefront
+ *  shows. */
+export function photoCard(progress: PhotoProgress, granted: boolean, plan: Plan): PhotoCard {
+  const { total, saved, waiting, failed, proOnly, sources } = progress;
+  if (total === 0) return { kind: "hidden", title: "", warning: null, note: null };
+
+  const warning = photoWarning(sources, waiting);
+  const note =
+    plan === "FREE" && proOnly > 0 ? "They appear on your storefront on the Pro plan." : null;
 
   if (waiting > 0 && !granted) {
     const one = waiting === 1;
@@ -42,16 +66,23 @@ export function photoCard(
         one ? "it" : "them"
       } to your Shopify Files.`,
       warning,
+      note,
     };
   }
   if (waiting > 0) {
-    return { kind: "saving", title: `${saved} of ${photos(total)} saved to your Shopify Files`, warning };
+    return {
+      kind: "saving",
+      title: `${saved} of ${photos(total)} saved to your Shopify Files`,
+      warning,
+      note,
+    };
   }
   if (failed > 0) {
     return {
       kind: "problems",
       title: `${saved} of ${photos(total)} saved. ${failed} couldn't be saved.`,
       warning,
+      note,
     };
   }
   return {
@@ -61,7 +92,36 @@ export function photoCard(
         ? "Your 1 photo is saved in your Shopify Files."
         : `All ${total} photos are saved in your Shopify Files.`,
     warning,
+    note,
   };
+}
+
+export const FILES_ACCESS_ERROR =
+  "Couldn't ask for access to Shopify Files. Please try again in a moment.";
+
+/**
+ * Asks the merchant for write_files and, once granted, starts the copies.
+ * When the request itself fails the merchant is told so, with fixed words and
+ * nothing logged: what App Bridge throws is not ours to show. A start that
+ * fails is left to the scopes_update webhook and the cron.
+ */
+export async function askForFilesAccess({
+  request,
+  start,
+  showError,
+}: {
+  request: () => Promise<{ result: string }>;
+  start: () => Promise<void>;
+  showError: (message: string) => void;
+}): Promise<void> {
+  let answer: { result: string };
+  try {
+    answer = await request();
+  } catch {
+    showError(FILES_ACCESS_ERROR);
+    return;
+  }
+  if (answer.result === "granted-all") await start().catch(() => undefined);
 }
 
 /** The line that goes with the "See why" and "Try again" buttons. */

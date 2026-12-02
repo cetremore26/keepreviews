@@ -71,6 +71,10 @@ export type PhotoProgress = {
   saved: number;
   waiting: number;
   failed: number;
+  /** Saved photos the storefront shows only on the Pro plan: copied while the
+   *  shop was on Free, so neither kept from a downgrade nor shown before
+   *  copying existed. See isPhotoVisible. */
+  proOnly: number;
   sources: ImportMarketplace[];
 };
 
@@ -487,7 +491,14 @@ export async function copyPhotosForShop(
 /** Where the shop's imported photos stand. Only COPIED is saved: Shopify
  *  having accepted a file says nothing yet about being able to fetch it. */
 export async function photoProgress(shopId: string): Promise<PhotoProgress> {
-  const progress: PhotoProgress = { total: 0, saved: 0, waiting: 0, failed: 0, sources: [] };
+  const progress: PhotoProgress = {
+    total: 0,
+    saved: 0,
+    waiting: 0,
+    failed: 0,
+    proOnly: 0,
+    sources: [],
+  };
 
   const reviews = await db.review.findMany({
     where: { shopId },
@@ -507,14 +518,15 @@ export async function photoProgress(shopId: string): Promise<PhotoProgress> {
     let unsaved = 0;
     for (let i = 0; i < ids.length; i += REVIEW_CHUNK) {
       const counts = await db.reviewPhoto.groupBy({
-        by: ["copyStatus"],
+        by: ["copyStatus", "keepVisible", "legacyVisible"],
         where: { reviewId: { in: ids.slice(i, i + REVIEW_CHUNK) }, sourceUrl: { not: null } },
         _count: { _all: true },
       });
-      for (const { copyStatus, _count } of counts) {
+      for (const { copyStatus, keepVisible, legacyVisible, _count } of counts) {
         const count = _count._all;
         progress.total += count;
         if (copyStatus === "COPIED") progress.saved += count;
+        if (copyStatus === "COPIED" && !keepVisible && !legacyVisible) progress.proOnly += count;
         if (copyStatus === "PENDING" || copyStatus === "SUBMITTED") progress.waiting += count;
         if (copyStatus === "FAILED") progress.failed += count;
         if (copyStatus !== "COPIED") unsaved += count;

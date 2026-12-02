@@ -14,7 +14,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   const shop = await getOrCreateShop(session.shop);
   const granted = await readFilesGrant(scopes);
   const failures = new URL(request.url).searchParams.get("failures") === "1";
-  return pollPhotos(shop.id, session.shop, granted, { failures });
+  return pollPhotos(shop, session.shop, granted, { failures });
 };
 
 export const action = async ({ request }: ActionFunctionArgs) => {

@@ -1,3 +1,4 @@
+import type { Plan } from "@prisma/client";
 import {
   listPhotoFailures,
   photoProgress,
@@ -6,12 +7,11 @@ import {
 } from "./photo-copy.server";
 import { startPhotoCopies } from "./photo-copy-runner.server";
 import { photoCard, type PhotoCard } from "../utils/photo-card";
-import { sourceLabel } from "../utils/import-sources";
 
 /**
  * Where a shop's imported photos stand, for the card on the import page, and
- * what the card can ask for. Everything takes the shop's id (and domain) from
- * the caller's session, and reads or changes that shop's photos only. Apart
+ * what the card can ask for. Everything takes the shop (and domain) from the
+ * caller's session, and reads or changes that shop's photos only. Apart
  * from the route so the import page's loader can use it too without taking
  * server code into the browser.
  */
@@ -24,6 +24,10 @@ export type PhotoStatus = {
   /** Only when asked for: listing them costs a query the polls don't need. */
   failures?: PhotoFailure[];
 };
+
+/** The session's shop, with its plan: on Free the card says when saved photos
+ *  are not on the storefront yet. */
+export type StatusShop = { id: string; plan: Plan };
 
 type ScopesApi = { query: () => Promise<{ granted: string[] }> };
 
@@ -47,18 +51,16 @@ export async function readFilesGrant(scopes: ScopesApi): Promise<boolean | null>
 }
 
 export async function photoStatus(
-  shopId: string,
+  shop: StatusShop,
   granted: boolean | null,
   { failures = false }: { failures?: boolean } = {},
 ): Promise<PhotoStatus> {
-  const progress = await photoProgress(shopId);
-  // An app is named only when every unsaved photo came from it.
-  const sourceName = progress.sources.length === 1 ? sourceLabel(progress.sources[0]) : null;
+  const progress = await photoProgress(shop.id);
   const status: PhotoStatus = {
     progress,
-    card: photoCard(progress, granted === true, sourceName),
+    card: photoCard(progress, granted === true, shop.plan),
   };
-  if (failures) status.failures = await listPhotoFailures(shopId);
+  if (failures) status.failures = await listPhotoFailures(shop.id);
   return status;
 }
 
@@ -66,12 +68,12 @@ export async function photoStatus(
  *  when the permission is known to be missing, since nothing could move; an
  *  unknown grant still starts them, because the runner checks for itself. */
 export async function pollPhotos(
-  shopId: string,
+  shop: StatusShop,
   domain: string,
   granted: boolean | null,
   options: { failures?: boolean } = {},
 ): Promise<PhotoStatus> {
-  const status = await photoStatus(shopId, granted, options);
+  const status = await photoStatus(shop, granted, options);
   if (status.progress.waiting > 0 && granted !== false) startPhotoCopies(domain);
   return status;
 }

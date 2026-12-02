@@ -77,3 +77,10 @@ export const ALL_SOURCES = [...MIGRATION_OPTIONS, ...MARKETPLACE_OPTIONS];
 export function sourceLabel(value: string): string {
   return ALL_SOURCES.find((option) => option.value === value)?.label ?? value;
 }
+
+/** Whether reviews from this source came from a marketplace rather than a
+ *  review app: there is no app to uninstall, and their photos stay at the
+ *  marketplace's own address. */
+export function isMarketplace(value: string): boolean {
+  return MARKETPLACE_OPTIONS.some((option) => option.value === value);
+}

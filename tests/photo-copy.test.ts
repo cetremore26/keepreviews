@@ -352,6 +352,7 @@ describe("a copy pass", () => {
       saved: 0,
       waiting: 0,
       failed: 0,
+      proOnly: 0,
       sources: [],
     });
     expect(await listPhotoFailures(shopId)).toEqual([]);
@@ -1308,6 +1309,7 @@ describe("another shop's photos", () => {
       saved: 0,
       waiting: 1,
       failed: 0,
+      proOnly: 0,
       sources: ["LOOX"],
     });
     expect(await listPhotoFailures(shopId)).toEqual([]);
@@ -1510,6 +1512,10 @@ describe("photoProgress", () => {
     await photo(judgeMe, 3, { copyStatus: "FAILED" });
     await photo(judgeMe, 4, { copyStatus: "FAILED" });
     await photo(yotpo, 5, { copyStatus: "COPIED" });
+    // Saved and on show on every plan: kept from a downgrade, or shown before
+    // copying existed.
+    await photo(yotpo, 8, { copyStatus: "COPIED", keepVisible: true });
+    await photo(yotpo, 9, { copyStatus: "COPIED", legacyVisible: true });
     await photo(unknown, 6, { copyStatus: "FAILED" });
     await photo(await review(shopId, { source: "STOREFRONT", importMarketplace: null }), 7, {
       copyStatus: "NONE",
@@ -1519,10 +1525,12 @@ describe("photoProgress", () => {
     const progress = await photoProgress(shopId);
 
     expect({ ...progress, sources: [...progress.sources].sort() }).toEqual({
-      total: 6,
-      saved: 1,
+      total: 8,
+      saved: 3,
       waiting: 2,
       failed: 3,
+      // Only the photo copied while on Free.
+      proOnly: 1,
       // Not YOTPO: everything from there is saved.
       sources: ["JUDGE_ME", "LOOX"] satisfies ImportMarketplace[],
     });

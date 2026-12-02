@@ -14,6 +14,7 @@ import {
 
 import type { PhotoFailure, PhotoStatus } from "../services/photo-status.server";
 import {
+  askForFilesAccess,
   failedLine,
   nextPollDelay,
   progressChanged,
@@ -115,11 +116,13 @@ export function PhotoSavingCard({ initial }: { initial: PhotoStatus }) {
     try {
       // Asked every time, even if scopes.query() says it is granted: on
       // development stores it reports optional scopes as granted when they
-      // are not.
-      const answer = await shopify.scopes.request(["write_files"]);
-      if (answer.result === "granted-all") await postIntent("start").catch(() => undefined);
-    } catch {
-      // Closed or failed: the card stays as it was, button included.
+      // are not. Declined or failed, the card stays as it was, button
+      // included.
+      await askForFilesAccess({
+        request: () => shopify.scopes.request(["write_files"]),
+        start: () => postIntent("start"),
+        showError: (message) => shopify.toast.show(message, { isError: true }),
+      });
     } finally {
       setBusy(null);
       revalidator.revalidate();
@@ -172,6 +175,11 @@ export function PhotoSavingCard({ initial }: { initial: PhotoStatus }) {
           Review photos
         </Text>
         <Text as="p">{card.title}</Text>
+        {card.note && (
+          <Text as="p" tone="subdued">
+            {card.note}
+          </Text>
+        )}
         {card.kind !== "needs-permission" && (
           <ProgressBar
             progress={percent}
