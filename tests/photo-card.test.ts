@@ -18,6 +18,7 @@ const progress = (data: Partial<PhotoProgress>): PhotoProgress => ({
   saved: 0,
   waiting: 0,
   failed: 0,
+  failedRecoverable: 0,
   proOnly: 0,
   sources: [],
   ...data,
@@ -36,7 +37,13 @@ describe("photoCard", () => {
 
   it("counts what is saved while photos are still waiting, and warns before uninstalling", () => {
     const card = photoCard(
-      progress({ total: 500, saved: 412, waiting: 81, failed: 7, sources: ["LOOX"] }),
+      progress({
+        total: 500,
+        saved: 412,
+        waiting: 81,
+        failed: 7,
+        sources: ["LOOX"],
+      }),
       true,
       "PRO",
     );
@@ -83,7 +90,12 @@ describe("photoCard", () => {
     const card = photoCard(progress({ total: 10, saved: 4, waiting: 6 }), true, "PRO");
     expect(card.warning).toBe("Don't uninstall your previous app yet: 6 photos still live there.");
     const mixed = photoCard(
-      progress({ total: 10, saved: 4, waiting: 6, sources: ["LOOX", "JUDGE_ME"] }),
+      progress({
+        total: 10,
+        saved: 4,
+        waiting: 6,
+        sources: ["LOOX", "JUDGE_ME"],
+      }),
       true,
       "PRO",
     );
@@ -95,11 +107,11 @@ describe("photoCard", () => {
       kind: "done",
       title: "All 500 photos are saved in your Shopify Files.",
       warning: null,
-      note: "They appear on your storefront on the Pro plan.",
+      note: "Photos saved while on the Free plan appear on your storefront on Pro.",
     });
     expect(
       photoCard(progress({ total: 10, saved: 4, waiting: 6, proOnly: 1 }), true, "FREE").note,
-    ).toBe("They appear on your storefront on the Pro plan.");
+    ).toBe("Photos saved while on the Free plan appear on your storefront on Pro.");
   });
 
   it("says nothing of the Pro plan when every saved photo is shown, or the shop is on it", () => {
@@ -111,9 +123,7 @@ describe("photoCard", () => {
   });
 
   it("speaks of a single photo in the singular", () => {
-    expect(
-      photoCard(progress({ total: 1, waiting: 1, sources: ["LOOX"] }), false, "PRO"),
-    ).toEqual({
+    expect(photoCard(progress({ total: 1, waiting: 1, sources: ["LOOX"] }), false, "PRO")).toEqual({
       kind: "needs-permission",
       title: "1 photo is waiting. Allow KeepReviews to save it to your Shopify Files.",
       warning: "Don't uninstall Loox yet: 1 photo still lives there.",
@@ -131,9 +141,65 @@ describe("photoCard", () => {
   });
 });
 
+describe("photoCard problems warning", () => {
+  const problems = (data: Partial<PhotoProgress>) =>
+    photoCard(progress({ total: 20, saved: 10, failed: 10, ...data }), true, "PRO");
+
+  it("names Judge.me or Loox when every recoverable failure came from it", () => {
+    expect(problems({ failedRecoverable: 4, sources: ["LOOX"] }).warning).toBe(
+      "Don't uninstall Loox yet: 4 photos couldn't be saved and may still exist only there.",
+    );
+    expect(problems({ failedRecoverable: 1, sources: ["JUDGE_ME"] }).warning).toBe(
+      "Don't uninstall Judge.me yet: 1 photo couldn't be saved and may still exist only there.",
+    );
+  });
+
+  it("speaks of the previous app for any other review app, or a mix", () => {
+    expect(problems({ failedRecoverable: 3, sources: ["STAMPED"] }).warning).toBe(
+      "Don't uninstall your previous app yet: 3 photos couldn't be saved and may still exist only there.",
+    );
+    expect(problems({ failedRecoverable: 1, sources: ["LOOX", "JUDGE_ME"] }).warning).toBe(
+      "Don't uninstall your previous app yet: 1 photo couldn't be saved and may still exist only there.",
+    );
+  });
+
+  it("says where marketplace photos still exist", () => {
+    expect(problems({ failedRecoverable: 5, sources: ["ALIEXPRESS"] }).warning).toBe(
+      "5 photos couldn't be saved; they still exist only at their original address.",
+    );
+    expect(problems({ failedRecoverable: 1, sources: ["AMAZON"] }).warning).toBe(
+      "1 photo couldn't be saved; it still exists only at its original address.",
+    );
+  });
+
+  it("does not warn when every failed photo is gone for good", () => {
+    const card = problems({ failedRecoverable: 0, sources: [] });
+    expect(card.kind).toBe("problems");
+    expect(card.warning).toBeNull();
+  });
+
+  it("keeps the waiting warning while photos are waiting", () => {
+    const card = photoCard(
+      progress({
+        total: 20,
+        saved: 5,
+        waiting: 5,
+        failed: 10,
+        failedRecoverable: 4,
+        sources: ["LOOX"],
+      }),
+      true,
+      "PRO",
+    );
+    expect(card.warning).toBe("Don't uninstall Loox yet: 5 photos still live there.");
+  });
+});
+
 describe("photoWarning", () => {
   it("names Judge.me and Loox when every unsaved photo came from one of them", () => {
-    expect(photoWarning(["LOOX"], 81)).toBe("Don't uninstall Loox yet: 81 photos still live there.");
+    expect(photoWarning(["LOOX"], 81)).toBe(
+      "Don't uninstall Loox yet: 81 photos still live there.",
+    );
     expect(photoWarning(["JUDGE_ME"], 1)).toBe(
       "Don't uninstall Judge.me yet: 1 photo still lives there.",
     );
@@ -179,7 +245,11 @@ describe("askForFilesAccess", () => {
   it("starts the copies once access is granted", async () => {
     const start = vi.fn(async () => {});
     const showError = vi.fn();
-    await askForFilesAccess({ request: async () => ({ result: "granted-all" }), start, showError });
+    await askForFilesAccess({
+      request: async () => ({ result: "granted-all" }),
+      start,
+      showError,
+    });
     expect(start).toHaveBeenCalledTimes(1);
     expect(showError).not.toHaveBeenCalled();
   });
@@ -187,7 +257,11 @@ describe("askForFilesAccess", () => {
   it("does nothing more when the merchant declines", async () => {
     const start = vi.fn(async () => {});
     const showError = vi.fn();
-    await askForFilesAccess({ request: async () => ({ result: "declined-all" }), start, showError });
+    await askForFilesAccess({
+      request: async () => ({ result: "declined-all" }),
+      start,
+      showError,
+    });
     expect(start).not.toHaveBeenCalled();
     expect(showError).not.toHaveBeenCalled();
   });
@@ -264,7 +338,12 @@ describe("polling", () => {
   });
 
   it("counts any change in the numbers as a change, and nothing else", () => {
-    const before = progress({ total: 10, saved: 4, waiting: 6, sources: ["LOOX"] });
+    const before = progress({
+      total: 10,
+      saved: 4,
+      waiting: 6,
+      sources: ["LOOX"],
+    });
     expect(progressChanged(before, { ...before, sources: ["LOOX"] })).toBe(false);
     expect(progressChanged(before, { ...before, saved: 5, waiting: 5 })).toBe(true);
     expect(progressChanged(before, { ...before, failed: 1, waiting: 5 })).toBe(true);

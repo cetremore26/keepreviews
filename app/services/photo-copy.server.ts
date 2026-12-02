@@ -71,10 +71,15 @@ export type PhotoProgress = {
   saved: number;
   waiting: number;
   failed: number;
+  /** Failed photos whose reason is not "gone": they may still exist at their
+   *  source, unlike a 404 or 410, which exists nowhere. */
+  failedRecoverable: number;
   /** Saved photos the storefront shows only on the Pro plan: copied while the
    *  shop was on Free, so neither kept from a downgrade nor shown before
    *  copying existed. See isPhotoVisible. */
   proOnly: number;
+  /** Where the unsaved photos came from; once nothing is waiting, only the
+   *  failed ones that may still exist at their source. */
   sources: ImportMarketplace[];
 };
 
@@ -345,7 +350,9 @@ async function submitBatch(
       // Due again as soon as the merchant allows it.
       await settle(photo, "PENDING", lease, { nextAttemptAt: null });
     } else if (failure instanceof FilesThrottledError) {
-      await settle(photo, "PENDING", lease, { nextAttemptAt: later(now, PAUSE) });
+      await settle(photo, "PENDING", lease, {
+        nextAttemptAt: later(now, PAUSE),
+      });
     } else {
       // Shopify may have created the file before the answer was lost, so this
       // has to count: otherwise it could leave copies behind without end.
@@ -417,7 +424,9 @@ async function checkBatch(
       // Wait as long as it has taken so far, so a slow file is asked about
       // less and less and cannot keep newer ones out of the batch.
       const wait = Math.min(Math.max(age, FIRST_CHECK), MAX_CHECK_WAIT);
-      await settle(photo, "SUBMITTED", lease, { nextAttemptAt: later(now, wait) });
+      await settle(photo, "SUBMITTED", lease, {
+        nextAttemptAt: later(now, wait),
+      });
       continue;
     }
 
@@ -496,6 +505,7 @@ export async function photoProgress(shopId: string): Promise<PhotoProgress> {
     saved: 0,
     waiting: 0,
     failed: 0,
+    failedRecoverable: 0,
     proOnly: 0,
     sources: [],
   };
@@ -514,26 +524,36 @@ export async function photoProgress(shopId: string): Promise<PhotoProgress> {
   // Unlike the queue, this needs the shop's finished photos too, so ofShop
   // would read every imported photo of every shop. Bounded lists of review
   // ids instead of a join, as in setShopPlan and for ofShop's reason.
+  const unsavedSources: ImportMarketplace[] = [];
+  const recoverableSources: ImportMarketplace[] = [];
   for (const [source, ids] of idsBySource) {
     let unsaved = 0;
+    let recoverable = 0;
     for (let i = 0; i < ids.length; i += REVIEW_CHUNK) {
       const counts = await db.reviewPhoto.groupBy({
-        by: ["copyStatus", "keepVisible", "legacyVisible"],
-        where: { reviewId: { in: ids.slice(i, i + REVIEW_CHUNK) }, sourceUrl: { not: null } },
+        by: ["copyStatus", "keepVisible", "legacyVisible", "lastError"],
+        where: {
+          reviewId: { in: ids.slice(i, i + REVIEW_CHUNK) },
+          sourceUrl: { not: null },
+        },
         _count: { _all: true },
       });
-      for (const { copyStatus, keepVisible, legacyVisible, _count } of counts) {
+      for (const { copyStatus, keepVisible, legacyVisible, lastError, _count } of counts) {
         const count = _count._all;
         progress.total += count;
         if (copyStatus === "COPIED") progress.saved += count;
         if (copyStatus === "COPIED" && !keepVisible && !legacyVisible) progress.proOnly += count;
         if (copyStatus === "PENDING" || copyStatus === "SUBMITTED") progress.waiting += count;
         if (copyStatus === "FAILED") progress.failed += count;
+        if (copyStatus === "FAILED" && lastError !== REASONS.gone) recoverable += count;
         if (copyStatus !== "COPIED") unsaved += count;
       }
     }
-    if (source && unsaved > 0) progress.sources.push(source);
+    if (source && unsaved > 0) unsavedSources.push(source);
+    if (source && recoverable > 0) recoverableSources.push(source);
+    progress.failedRecoverable += recoverable;
   }
+  progress.sources = progress.waiting > 0 ? unsavedSources : recoverableSources;
   return progress;
 }
 

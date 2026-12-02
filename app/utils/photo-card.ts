@@ -47,16 +47,42 @@ export function photoWarning(sources: readonly string[], waiting: number): strin
   return `Don't uninstall ${app} yet: ${photos(waiting)} still ${one ? "lives" : "live"} there.`;
 }
 
+/**
+ * The warning once nothing is waiting and some photos failed, from the failed
+ * ones that may still exist at their source: a photo gone from its original
+ * address exists nowhere, so warning about it would be pointless. The same
+ * rules as photoWarning decide whether an app is named.
+ */
+export function photoProblemsWarning(
+  sources: readonly string[],
+  recoverable: number,
+): string | null {
+  if (recoverable === 0) return null;
+  const one = recoverable === 1;
+  if (sources.length > 0 && sources.every(isMarketplace)) {
+    return `${photos(recoverable)} couldn't be saved; ${one ? "it still exists" : "they still exist"} only at ${
+      one ? "its" : "their"
+    } original address.`;
+  }
+  const app =
+    sources.length === 1 && NAMED_APPS.has(sources[0])
+      ? sourceLabel(sources[0])
+      : "your previous app";
+  return `Don't uninstall ${app} yet: ${photos(recoverable)} couldn't be saved and may still exist only there.`;
+}
+
 /** `plan` is the shop's: on Free, a photo copied there is not shown until the
  *  shop is on Pro, so "saved" alone would promise more than the storefront
  *  shows. */
 export function photoCard(progress: PhotoProgress, granted: boolean, plan: Plan): PhotoCard {
-  const { total, saved, waiting, failed, proOnly, sources } = progress;
+  const { total, saved, waiting, failed, failedRecoverable, proOnly, sources } = progress;
   if (total === 0) return { kind: "hidden", title: "", warning: null, note: null };
 
   const warning = photoWarning(sources, waiting);
   const note =
-    plan === "FREE" && proOnly > 0 ? "They appear on your storefront on the Pro plan." : null;
+    plan === "FREE" && proOnly > 0
+      ? "Photos saved while on the Free plan appear on your storefront on Pro."
+      : null;
 
   if (waiting > 0 && !granted) {
     const one = waiting === 1;
@@ -81,7 +107,7 @@ export function photoCard(progress: PhotoProgress, granted: boolean, plan: Plan)
     return {
       kind: "problems",
       title: `${saved} of ${photos(total)} saved. ${failed} couldn't be saved.`,
-      warning,
+      warning: photoProblemsWarning(sources, failedRecoverable),
       note,
     };
   }
@@ -154,6 +180,7 @@ export function progressChanged(before: PhotoProgress, after: PhotoProgress): bo
     before.total !== after.total ||
     before.saved !== after.saved ||
     before.waiting !== after.waiting ||
-    before.failed !== after.failed
+    before.failed !== after.failed ||
+    before.failedRecoverable !== after.failedRecoverable
   );
 }

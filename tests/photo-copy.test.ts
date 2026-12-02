@@ -352,6 +352,7 @@ describe("a copy pass", () => {
       saved: 0,
       waiting: 0,
       failed: 0,
+      failedRecoverable: 0,
       proOnly: 0,
       sources: [],
     });
@@ -1309,6 +1310,7 @@ describe("another shop's photos", () => {
       saved: 0,
       waiting: 1,
       failed: 0,
+      failedRecoverable: 0,
       proOnly: 0,
       sources: ["LOOX"],
     });
@@ -1529,11 +1531,39 @@ describe("photoProgress", () => {
       saved: 3,
       waiting: 2,
       failed: 3,
+      // No reason stored on any of them, so none is known to be gone.
+      failedRecoverable: 3,
       // Only the photo copied while on Free.
       proOnly: 1,
       // Not YOTPO: everything from there is saved.
       sources: ["JUDGE_ME", "LOOX"] satisfies ImportMarketplace[],
     });
+  });
+  it("counts as recoverable only failures that are not gone, within the shop", async () => {
+    const loox = await review();
+    const judgeMe = await review(shopId, { importMarketplace: "JUDGE_ME" });
+    const theirs = await review(otherShopId);
+    const COULDNT = "Shopify couldn't download the photo.";
+    await photo(loox, 1, { copyStatus: "FAILED", lastError: GONE_REASON });
+    await photo(loox, 2, { copyStatus: "FAILED", lastError: COULDNT });
+    await photo(judgeMe, 3, { copyStatus: "FAILED", lastError: GONE_REASON });
+    await photo(judgeMe, 4, { copyStatus: "PENDING", lastError: COULDNT });
+    await photo(theirs, 5, { copyStatus: "FAILED", lastError: COULDNT });
+
+    expect(await photoProgress(shopId)).toMatchObject({
+      failed: 3,
+      waiting: 1,
+      failedRecoverable: 1,
+    });
+  });
+
+  it("bases the sources on the recoverable failures once nothing is waiting", async () => {
+    const loox = await review();
+    const judgeMe = await review(shopId, { importMarketplace: "JUDGE_ME" });
+    await photo(loox, 1, { copyStatus: "FAILED", lastError: "Shopify couldn't download the photo." });
+    await photo(judgeMe, 2, { copyStatus: "FAILED", lastError: GONE_REASON });
+
+    expect(await photoProgress(shopId)).toMatchObject({ failedRecoverable: 1, sources: ["LOOX"] });
   });
 });
 

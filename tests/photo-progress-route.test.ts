@@ -8,7 +8,9 @@ import { SHOP_DOMAIN, resetDatabase } from "./helpers";
 // The route reaches Shopify through shopify.server, and the copies through the
 // runner: the tests stand in for both, so nothing here calls Shopify.
 const mocks = vi.hoisted(() => ({ admin: vi.fn(), startPhotoCopies: vi.fn() }));
-vi.mock("../app/shopify.server", () => ({ authenticate: { admin: mocks.admin } }));
+vi.mock("../app/shopify.server", () => ({
+  authenticate: { admin: mocks.admin },
+}));
 vi.mock("../app/services/photo-copy-runner.server", () => ({
   startPhotoCopies: mocks.startPhotoCopies,
 }));
@@ -62,7 +64,11 @@ async function photo(
 /** What authenticate.admin hands the route: the session's shop, and the
  *  scopes API whose query() says what the shop has granted. */
 function signedIn(
-  query: () => Promise<{ granted: string[]; required: string[]; optional: string[] }>,
+  query: () => Promise<{
+    granted: string[];
+    required: string[];
+    optional: string[];
+  }>,
   shop = SHOP_DOMAIN,
 ) {
   mocks.admin.mockResolvedValue({ session: { shop }, scopes: { query } });
@@ -125,6 +131,7 @@ describe("photoStatus", () => {
       saved: 1,
       waiting: 2,
       failed: 1,
+      failedRecoverable: 0,
       proOnly: 1,
       sources: ["LOOX"],
     });
@@ -135,6 +142,25 @@ describe("photoStatus", () => {
       note: null,
     });
     expect(status.failures).toBeUndefined();
+  });
+
+  it("warns about failed photos that may still exist only in the previous app", async () => {
+    const id = await review();
+    await photo(id, "COPIED");
+    await photo(id, "FAILED", "Shopify couldn't download the photo.");
+    await photo(id, "FAILED", GONE_REASON);
+
+    const status = await photoStatus(pro(), true);
+    expect(status.progress).toMatchObject({
+      failed: 2,
+      failedRecoverable: 1,
+      sources: ["LOOX"],
+    });
+    expect(status.card).toMatchObject({
+      kind: "problems",
+      warning:
+        "Don't uninstall Loox yet: 1 photo couldn't be saved and may still exist only there.",
+    });
   });
 
   it("names no app when the photos come from more than one", async () => {
@@ -160,7 +186,12 @@ describe("photoStatus", () => {
     const status = await photoStatus(pro(), true, { failures: true });
     expect(status.card.kind).toBe("problems");
     expect(status.failures).toEqual([
-      { id: expect.any(String), author: "Ana", productTitle: "Linen Shirt", reason: GONE_REASON },
+      {
+        id: expect.any(String),
+        author: "Ana",
+        productTitle: "Linen Shirt",
+        reason: GONE_REASON,
+      },
     ]);
     expect(JSON.stringify(status)).not.toMatch(/https?:/);
   });
@@ -171,7 +202,9 @@ describe("photoIntent", () => {
     const mine = await photo(await review(), "FAILED", GONE_REASON);
     const theirs = await photo(await review(otherShopId), "FAILED", GONE_REASON);
 
-    expect(await photoIntent(shopId, SHOP_DOMAIN, "retry")).toEqual({ retried: 1 });
+    expect(await photoIntent(shopId, SHOP_DOMAIN, "retry")).toEqual({
+      retried: 1,
+    });
 
     expect(await db.reviewPhoto.findUniqueOrThrow({ where: { id: mine } })).toMatchObject({
       copyStatus: "PENDING",
@@ -189,12 +222,16 @@ describe("photoIntent", () => {
 
   it("starts nothing when there was nothing to retry", async () => {
     await photo(await review(otherShopId), "FAILED", GONE_REASON);
-    expect(await photoIntent(shopId, SHOP_DOMAIN, "retry")).toEqual({ retried: 0 });
+    expect(await photoIntent(shopId, SHOP_DOMAIN, "retry")).toEqual({
+      retried: 0,
+    });
     expect(mocks.startPhotoCopies).not.toHaveBeenCalled();
   });
 
   it("starts the shop's copies when asked to", async () => {
-    expect(await photoIntent(shopId, SHOP_DOMAIN, "start")).toEqual({ started: true });
+    expect(await photoIntent(shopId, SHOP_DOMAIN, "start")).toEqual({
+      started: true,
+    });
     expect(mocks.startPhotoCopies).toHaveBeenCalledWith(SHOP_DOMAIN);
   });
 
@@ -206,7 +243,11 @@ describe("photoIntent", () => {
 
 describe("readFilesGrant", () => {
   it("says whether write_files is granted", async () => {
-    expect(await readFilesGrant({ query: granted(["read_products", "write_files"]) })).toBe(true);
+    expect(
+      await readFilesGrant({
+        query: granted(["read_products", "write_files"]),
+      }),
+    ).toBe(true);
     expect(await readFilesGrant({ query: granted(["read_products"]) })).toBe(false);
   });
 
@@ -224,7 +265,10 @@ describe("readFilesGrant", () => {
   });
 
   it("lets the library's redirects through", async () => {
-    const redirect = new Response(null, { status: 302, headers: { Location: "/auth/login" } });
+    const redirect = new Response(null, {
+      status: 302,
+      headers: { Location: "/auth/login" },
+    });
     await expect(
       readFilesGrant({
         query: async () => {
@@ -306,7 +350,7 @@ describe("the progress route", () => {
     expect(status.card).toMatchObject({
       kind: "done",
       title: "All 3 photos are saved in your Shopify Files.",
-      note: "They appear on your storefront on the Pro plan.",
+      note: "Photos saved while on the Free plan appear on your storefront on Pro.",
     });
 
     await db.shop.update({ where: { id: shopId }, data: { plan: "PRO" } });
