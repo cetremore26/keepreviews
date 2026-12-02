@@ -137,16 +137,24 @@ describe("listObjects", () => {
     expect(calls[0].url).toBe(`${BASE}/storage/v1/object/list/custom`);
   });
 
-  it.each(["", SHOP, "/", `${SHOP}/../x/`, "../", `${SHOP}//..//`])(
-    "rejects the prefix %j without calling the network",
-    async (prefix) => {
-      mockFetch(() => json([]));
-      await expect(listObjects(prefix)).rejects.toThrow(
-        "Invalid storage prefix.",
-      );
-      expect(calls).toHaveLength(0);
-    },
-  );
+  it.each([
+    "",
+    SHOP,
+    "/",
+    `${SHOP}/../x/`,
+    "../",
+    `${SHOP}//..//`,
+    `/${SHOP}/`,
+    `${SHOP}//`,
+    `${SHOP}//sub/`,
+    "//",
+  ])("rejects the prefix %j without calling the network", async (prefix) => {
+    mockFetch(() => json([]));
+    await expect(listObjects(prefix)).rejects.toThrow(
+      "Invalid storage prefix.",
+    );
+    expect(calls).toHaveLength(0);
+  });
 });
 
 describe("removeObjects", () => {
@@ -186,6 +194,18 @@ describe("removeObjects", () => {
       "Too many storage paths.",
     );
     expect(calls).toHaveLength(1);
+  });
+
+  it.each([
+    ["a leading slash", `/${SHOP}/a.jpg`],
+    ["a double slash", `${SHOP}//a.jpg`],
+    ["an empty path", ""],
+  ])("rejects %s without calling the network", async (_, bad) => {
+    mockFetch(() => json([]));
+    await expect(removeObjects([`${SHOP}/a.jpg`, bad])).rejects.toThrow(
+      "Invalid storage path.",
+    );
+    expect(calls).toHaveLength(0);
   });
 
   it("rejects a path with .. without calling the network", async () => {
@@ -244,6 +264,29 @@ describe("failures", () => {
       expect(error.message).not.toContain(SHOP);
       expect(error.message).not.toContain("denied");
     });
+
+    it.each([429, 503, 403])(
+      "lets go of the unread body on %i",
+      async (status) => {
+        let cancelled = false;
+        mockFetch(
+          () =>
+            new Response(
+              new ReadableStream({
+                start(controller) {
+                  controller.enqueue(new TextEncoder().encode("unread"));
+                },
+                cancel() {
+                  cancelled = true;
+                },
+              }),
+              { status },
+            ),
+        );
+        await expect(run()).rejects.toBeInstanceOf(Error);
+        expect(cancelled).toBe(true);
+      },
+    );
 
     it("throws a plain Error when the body is not a list", async () => {
       mockFetch(() => json({ message: `bad ${host}` }));

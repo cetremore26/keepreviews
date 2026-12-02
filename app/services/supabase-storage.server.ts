@@ -66,12 +66,14 @@ async function call(
     throw new StorageUnavailableError("Storage could not be reached.");
   }
 
-  if (response.status === 429 || response.status >= 500) {
-    throw new StorageUnavailableError(
-      `Storage is unavailable (${response.status}).`,
-    );
-  }
-  if (!response.ok) {
+  if (response.status === 429 || response.status >= 500 || !response.ok) {
+    // Unread, the body would hold its connection until it is collected.
+    await response.body?.cancel().catch(() => {});
+    if (response.status === 429 || response.status >= 500) {
+      throw new StorageUnavailableError(
+        `Storage is unavailable (${response.status}).`,
+      );
+    }
     throw new Error(`Storage request failed (${response.status}).`);
   }
 
@@ -85,6 +87,18 @@ async function call(
     throw new Error("Storage returned an unexpected answer.");
   }
   return data;
+}
+
+/** A path or prefix that could reach beyond what it names: traversal, an
+ *  absolute path, or an empty segment ("a//b"), which Storage may read as
+ *  something other than the folder meant. */
+function isUnsafe(path: string): boolean {
+  return (
+    path === "" ||
+    path.includes("..") ||
+    path.startsWith("/") ||
+    path.includes("//")
+  );
 }
 
 type StoredObject = {
@@ -105,7 +119,7 @@ export async function listObjects(
   prefix: string,
   limit: number = DEFAULT_LIST_LIMIT,
 ): Promise<{ path: string; size: number }[]> {
-  if (!prefix.endsWith("/") || prefix.includes("..") || prefix === "/") {
+  if (!prefix.endsWith("/") || isUnsafe(prefix)) {
     throw new Error("Invalid storage prefix.");
   }
 
@@ -137,7 +151,7 @@ export async function removeObjects(
   if (paths.length > MAX_REMOVE_PATHS) {
     throw new Error("Too many storage paths.");
   }
-  if (paths.some((path) => path.includes(".."))) {
+  if (paths.some(isUnsafe)) {
     throw new Error("Invalid storage path.");
   }
   if (paths.length === 0) return { removed: 0, bytes: 0 };
