@@ -16,7 +16,7 @@ Downgrading, or a failed payment, only reduces how many reviews are *displayed*.
 
 **Storefront widget** · Theme App Extension in plain Liquid and vanilla JS, no build step
 
-**Photos** · Supabase Storage (same project as the database) for photos customers upload through the widget; photos imported by CSV are copied by Shopify into the merchant's own Shopify Files
+**Photos** · Supabase Storage (same project as the database) for photos customers upload through the widget; photos imported by CSV are copied by Shopify, once the merchant allows it, into the merchant's own Shopify Files
 
 **Email** · Resend, for post-purchase review requests
 
@@ -40,7 +40,7 @@ No AI anywhere in the core product. That is a deliberate product decision, not a
 
 **Post-purchase emails** are scheduled by the orders/paid webhook and sent by a separate cron route. Sending is decoupled from the webhook so a slow or failing email provider never blocks order processing.
 
-**Imported photos** are kept on every plan. A Postgres-backed queue asks Shopify to copy each CSV photo URL into the merchant's own Shopify Files, so our server never downloads them, and the storefront shows them from cdn.shopify.com. Copying needs the optional write_files scope, which is only requested on the import page when imported photos are waiting; installing the app never asks for it. Pro shows the photos, and a downgrade never hides ones already shown. The widget hides any photo that fails to load. After an uninstall, saved photos stay in the merchant's store.
+**Imported photos** are kept on every plan. A Postgres-backed queue asks Shopify to copy each CSV photo URL into the merchant's own Shopify Files, so our server never downloads them, and once copied the storefront shows them from cdn.shopify.com; photos imported before this feature keep showing from their original URL until their copy finishes. Copying needs the optional write_files scope, which is only requested on the import page when imported photos are waiting; installing the app never asks for it. Pro shows the photos, and a downgrade never hides ones already shown. The widget hides any photo that fails to load. After an uninstall, saved photos stay in the merchant's store.
 
 **GDPR compliance** webhooks handle the three mandatory topics for public Shopify apps. This is legally mandated deletion, a different thing from the plan-based guarantee above.
 

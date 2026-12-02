@@ -59,7 +59,7 @@ describe("widget broken photos", () => {
     const onError = errorListener();
     const photo = fakeImage("keepreviews-photo");
     onError({ target: photo });
-    expect(photo.style.display).toBe("none");
+    expect(photo.style).toMatchObject({ display: "none" });
   });
 
   it("leaves other elements alone", () => {
@@ -82,6 +82,6 @@ describe("widget broken photos", () => {
     onError({ target: a });
     expect(row.style.display).toBeUndefined();
     onError({ target: b });
-    expect(row.style.display).toBe("none");
+    expect(row.style).toMatchObject({ display: "none" });
   });
 });
