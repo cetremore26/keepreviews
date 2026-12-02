@@ -17,6 +17,7 @@ import { TitleBar } from "@shopify/app-bridge-react";
 import type { ImportMarketplace } from "@prisma/client";
 
 import { authenticate } from "../shopify.server";
+import { PhotoSavingCard } from "../components/PhotoSavingCard";
 import { getOrCreateShop } from "../models/shop.server";
 import { syncShopPlanFromShopify } from "../services/billing.server";
 import { getPlan } from "../config/plans.server";
@@ -26,6 +27,9 @@ import {
   ReviewImportValidationError,
   type ImportResult,
 } from "../services/review-import.server";
+import { startPhotoCopies } from "../services/photo-copy-runner.server";
+import { ALL_SOURCES, SOURCE_GROUPS, sourceLabel } from "../utils/import-sources";
+import { photoStatus, readFilesGrant } from "../services/photo-status.server";
 
 // Sized from what a real migration export actually weighs per row, measured
 // rather than estimated — the previous 2MB was set when the row limit was
@@ -58,96 +62,22 @@ function tooLargeMessage(actualBytes?: number): string {
   return `${size}The limit per upload is ${limit} (about 3,000 reviews with photos). Split it into smaller files and upload them one after another — nothing is lost, and rows you already imported are never duplicated.`;
 }
 
-/**
- * What the dropdown offers, and what we tell the merchant once they pick it.
- *
- * `hint` is the single most useful sentence at this point in the flow: the
- * merchant is holding a file from another app and wondering whether it will
- * be rejected. For the two apps whose export format we have actually
- * verified, we name their column names back to them, which is a promise we
- * can keep. For everything else we say plainly that we try to match common
- * names and that the error will name what to rename — offering "Stamped" or
- * "Yotpo" as if they were tested would recreate the exact broken-upload
- * moment this feature exists to remove.
- *
- * Kept in this file rather than derived from plans.server.ts on purpose:
- * that module is server-only (it reads process.env), and this list is read
- * by the component.
- */
-const MIGRATION_OPTIONS: {
-  label: string;
-  value: ImportMarketplace;
-  hint: string;
-}[] = [
-  {
-    label: "Judge.me",
-    value: "JUDGE_ME",
-    hint: "Export your reviews from Judge.me as CSV and upload it unchanged. We read its columns as they come: title, body, rating, reviewer_name, review_date, and either product_handle or product_id.",
-  },
-  {
-    label: "Loox",
-    value: "LOOX",
-    hint: "Export your reviews from Loox as CSV and upload it unchanged. We read its columns as they come: product_handle, rating, author, body, created_at and photo_url.",
-  },
-  {
-    label: "Another review app",
-    value: "OTHER",
-    hint: "Stamped, Fera, Yotpo, Okendo, Ali Reviews or anything else: upload the CSV it exports. We match the column names most apps use — and if one doesn't match, the error names the exact column to rename, so nothing is lost.",
-  },
-];
-
-const MARKETPLACE_OPTIONS: {
-  label: string;
-  value: ImportMarketplace;
-  hint: string;
-}[] = [
-  {
-    label: "AliExpress",
-    value: "ALIEXPRESS",
-    hint: "Use the CSV template below for marketplace reviews.",
-  },
-  {
-    label: "Amazon",
-    value: "AMAZON",
-    hint: "Use the CSV template below for marketplace reviews.",
-  },
-  {
-    label: "Etsy",
-    value: "ETSY",
-    hint: "Use the CSV template below for marketplace reviews.",
-  },
-  {
-    label: "Shopee",
-    value: "SHOPEE",
-    hint: "Use the CSV template below for marketplace reviews.",
-  },
-];
-
-// Migration first: it is the case we want a merchant to find without
-// looking for it.
-const SOURCE_GROUPS = [
-  { title: "Moving from another review app", options: MIGRATION_OPTIONS },
-  { title: "Importing from a marketplace", options: MARKETPLACE_OPTIONS },
-];
-
-const ALL_SOURCES = [...MIGRATION_OPTIONS, ...MARKETPLACE_OPTIONS];
-
-function sourceLabel(value: string): string {
-  return ALL_SOURCES.find((option) => option.value === value)?.label ?? value;
-}
-
 export const loader = async ({ request }: LoaderFunctionArgs) => {
-  const { session, billing } = await authenticate.admin(request);
+  const { session, billing, scopes } = await authenticate.admin(request);
   const shopRecord = await getOrCreateShop(session.shop);
   const shop = await syncShopPlanFromShopify(session.shop, billing).catch(
     () => shopRecord,
   );
 
   const batches = await listRecentImportBatches(shop.id);
+  // Read here too, so the photo card is right on first paint; its polls then
+  // go to the progress route, which also starts the copies.
+  const photos = await photoStatus(shop.id, await readFilesGrant(scopes));
 
   return {
     plan: getPlan(shop.plan),
     batches,
+    photos,
   };
 };
 
@@ -202,6 +132,9 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       actor: session.shop,
       admin,
     });
+    // Not awaited: the copies go on after the answer, and the card follows
+    // them.
+    if (result.photosQueued > 0) startPhotoCopies(session.shop);
     return { result };
   } catch (error) {
     if (error instanceof ReviewImportValidationError) {
@@ -212,7 +145,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
 };
 
 export default function ReviewsImport() {
-  const { plan, batches } = useLoaderData<typeof loader>();
+  const { plan, batches, photos } = useLoaderData<typeof loader>();
   const actionData = useActionData<{ error?: string; result?: ImportResult }>();
   const submit = useSubmit();
   const navigation = useNavigation();
@@ -291,6 +224,8 @@ export default function ReviewsImport() {
     <Page>
       <TitleBar title="Import reviews" />
       <BlockStack gap="400">
+        <PhotoSavingCard initial={photos} />
+
         <Card>
           <BlockStack gap="400">
             <Text as="h2" variant="headingMd">
@@ -374,7 +309,11 @@ export default function ReviewsImport() {
                 {actionData.result.skippedDuplicateCount > 0 &&
                   `${actionData.result.skippedDuplicateCount} were already imported before. `}
                 {actionData.result.errorCount > 0 &&
-                  `${actionData.result.errorCount} rows had errors — see the history below.`}
+                  `${actionData.result.errorCount} rows had errors — see the history below. `}
+                {actionData.result.photosQueued > 0 &&
+                  `${actionData.result.photosQueued} ${
+                    actionData.result.photosQueued === 1 ? "photo was" : "photos were"
+                  } queued to be saved to your Shopify Files.`}
               </Banner>
             )}
 

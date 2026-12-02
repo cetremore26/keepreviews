@@ -11,6 +11,10 @@ name = "KeepReviews"
 #   request email (see prisma ReviewRequest model).
 # Learn more at https://shopify.dev/docs/apps/tools/cli/configuration#access_scopes
 scopes = "read_products,read_orders"
+# write_files, optional: asked for on the import page only when imported
+#   review photos are waiting, to copy them into the merchant's own Shopify
+#   Files. Never in `scopes` (or SCOPES), so installing never asks for it.
+optional_scopes = [ "write_files" ]
 
 [auth]
 redirect_urls = [
