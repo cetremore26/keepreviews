@@ -30,6 +30,12 @@ export default function Privacy() {
           review your purchase" email, using the customer's email and the
           products they bought.
         </li>
+        <li>
+          <strong>write_files</strong> — optional, and never requested when
+          you install the app. It is only asked for on the import page, when
+          imported reviews have photos waiting, and it is used only to save
+          those photos into your own Shopify Files.
+        </li>
       </ul>
 
       <h2>Data collected from your customers</h2>
@@ -42,6 +48,13 @@ export default function Privacy() {
       <p>
         None of this is collected silently — it's only ever what the
         customer typed into the visible review form on your storefront.
+      </p>
+
+      <p>
+        Photos that come with reviews you import from a CSV are different:
+        they are copied by Shopify into your store's own Shopify Files
+        (Shopify downloads them, KeepReviews' server does not), and shown on
+        your storefront from Shopify's CDN.
       </p>
 
       <h2>How data is used</h2>
@@ -62,7 +75,7 @@ export default function Privacy() {
       <h2>Where data is stored</h2>
       <p>KeepReviews uses a small number of infrastructure providers to run the app:</p>
       <ul>
-        <li><strong>Supabase</strong> — hosts the app's database and any review photos.</li>
+        <li><strong>Supabase</strong> — hosts the app's database and the photos customers upload through the review form.</li>
         <li><strong>Resend</strong> — delivers the post-purchase review request emails, if you've enabled that feature.</li>
         <li><strong>Render</strong> — hosts the app's server.</li>
       </ul>
@@ -95,10 +108,14 @@ export default function Privacy() {
           itself personal data).
         </li>
         <li>
-          If you uninstall the app, all of your store's data — reviews,
-          reviewer names and emails, everything — is permanently deleted
-          after Shopify's standard compliance waiting period. Nothing is
-          retained "just in case" past that point.
+          If you uninstall the app, all of the data KeepReviews holds for
+          your store — reviews, reviewer names and emails, and the photos
+          customers uploaded through the review form — is permanently
+          deleted after Shopify's standard compliance waiting period.
+          Nothing is retained "just in case" past that point. Photos saved
+          to your Shopify Files stay in your store: they belong to you, and
+          you can delete them from Content &gt; Files. After uninstalling,
+          the app no longer has access to delete them.
         </li>
       </ul>
 

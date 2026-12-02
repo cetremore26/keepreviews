@@ -16,7 +16,7 @@ Downgrading, or a failed payment, only reduces how many reviews are *displayed*.
 
 **Storefront widget** · Theme App Extension in plain Liquid and vanilla JS, no build step
 
-**Photos** · Supabase Storage, same project as the database
+**Photos** · Supabase Storage (same project as the database) for photos customers upload through the widget; photos imported by CSV are copied by Shopify into the merchant's own Shopify Files
 
 **Email** · Resend, for post-purchase review requests
 
@@ -40,9 +40,11 @@ No AI anywhere in the core product. That is a deliberate product decision, not a
 
 **Post-purchase emails** are scheduled by the orders/paid webhook and sent by a separate cron route. Sending is decoupled from the webhook so a slow or failing email provider never blocks order processing.
 
+**Imported photos** are kept on every plan. A Postgres-backed queue asks Shopify to copy each CSV photo URL into the merchant's own Shopify Files, so our server never downloads them, and the storefront shows them from cdn.shopify.com. Copying needs the optional write_files scope, which is only requested on the import page when imported photos are waiting; installing the app never asks for it. Pro shows the photos, and a downgrade never hides ones already shown. The widget hides any photo that fails to load. After an uninstall, saved photos stay in the merchant's store.
+
 **GDPR compliance** webhooks handle the three mandatory topics for public Shopify apps. This is legally mandated deletion, a different thing from the plan-based guarantee above.
 
-**Scheduled jobs** are plain HTTP routes protected by a shared secret, so there is no worker process to run. Review request emails are triggered by a Render Cron Job every 10 minutes, with GitHub Actions as a backup; the daily storage check runs on GitHub Actions alone.
+**Scheduled jobs** are plain HTTP routes protected by a shared secret, so there is no worker process to run. Review request emails are triggered by a Render Cron Job every 10 minutes, with GitHub Actions as a backup. The same Render Cron Job also calls POST /cron/copy-review-photos, a safety net for the photo copy queue, which normally runs in the app right after an import or when the permission is granted; the daily storage check runs on GitHub Actions alone.
 
 ---
 

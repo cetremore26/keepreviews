@@ -146,6 +146,32 @@
     container.appendChild(form);
   }
 
+  // A photo that no longer loads (a deleted file, a dead link) would show as
+  // a broken-image box, so it is hidden instead. "error" does not bubble, so
+  // this listens in the capture phase on the container, and an inline onerror
+  // is out because storefront CSPs can block it. Hidden, not removed: the
+  // review itself stays as it was.
+  function hideBrokenPhoto(event) {
+    var photo = event.target;
+    if (
+      !photo ||
+      !photo.classList ||
+      !photo.classList.contains("keepreviews-photo")
+    ) {
+      return;
+    }
+    photo.style.display = "none";
+
+    // If every photo of the review failed, hide the empty row as well.
+    var row = photo.parentNode;
+    if (!row || !row.querySelectorAll) return;
+    var photos = row.querySelectorAll(".keepreviews-photo");
+    for (var i = 0; i < photos.length; i++) {
+      if (photos[i].style.display !== "none") return;
+    }
+    row.style.display = "none";
+  }
+
   function initWidget(container) {
     var productId = container.getAttribute("data-product-id");
     var productTitle = container.getAttribute("data-product-title");
@@ -156,6 +182,8 @@
       container.innerHTML = "";
       return;
     }
+
+    container.addEventListener("error", hideBrokenPhoto, true);
 
     fetch(
       "/apps/reviews?product_id=" + encodeURIComponent(productId),
