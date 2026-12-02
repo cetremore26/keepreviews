@@ -1392,6 +1392,8 @@ describe("photos the previous version imported during a deploy", () => {
     expect(error.message).not.toContain("refused");
     expect(error.cause).toBeUndefined();
     expect(error.meta).toBeUndefined();
+    // The runner logs this, so it must be able to tell what kind of failure it was.
+    expect((error as Error & { code?: unknown }).code).toMatch(/^P\d{4}$/);
     expect(JSON.stringify(error)).not.toContain("secret");
     for (const log of logs) expect(mentions(log.mock.calls, "secret")).toBe(false);
   });

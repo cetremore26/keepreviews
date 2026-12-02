@@ -148,7 +148,10 @@ async function adoptUnqueuedPhotos(shopId: string, now: Date): Promise<void> {
     await adopt(shopId, later(now, -ADOPTION_WINDOW));
   } catch (error) {
     if (isUniqueViolation(error)) return;
-    throw new Error("Could not queue the photos of a recent import.");
+    // Only Prisma's own code travels, so whoever logs this can tell the kinds
+    // of failure apart without ever seeing the row.
+    const code = error instanceof Prisma.PrismaClientKnownRequestError ? error.code : undefined;
+    throw Object.assign(new Error("Could not queue the photos of a recent import."), { code });
   }
 }
 
