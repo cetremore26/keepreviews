@@ -35,6 +35,11 @@ const FIRST_CHECK = 5 * SECOND;
 const MAX_CHECK_WAIT = 10 * MINUTE;
 /** A file Shopify has not finished after this long counts as failed. */
 const SUBMITTED_LIMIT = 24 * HOUR;
+/** A file nobody could ask Shopify about for this long counts as failed too,
+ *  so a batch that always breaks the query cannot wait forever. */
+const UNREADABLE_LIMIT = 48 * HOUR;
+/** How far back adoption looks; see adoptUnqueuedPhotos. */
+const ADOPTION_WINDOW = 7 * 24 * HOUR;
 const MAX_ATTEMPTS = 5;
 /** Wait after the 1st, 2nd, 3rd and 4th failed attempt. */
 const RETRY_WAITS = [MINUTE, 10 * MINUTE, HOUR, 6 * HOUR];
@@ -115,18 +120,44 @@ const timestamp = (date: Date) => Prisma.sql`${date}::timestamp(3)`;
 
 const later = (now: Date, ms: number) => new Date(now.getTime() + ms);
 
+/** A unique violation, which Prisma reports as P2002 or, for raw SQL, as
+ *  P2010 carrying Postgres's code. */
+function isUniqueViolation(error: unknown): boolean {
+  if (!(error instanceof Prisma.PrismaClientKnownRequestError)) return false;
+  return error.code === "P2002" || (error.code === "P2010" && error.meta?.code === "23505");
+}
+
 /**
  * Queues the photos of reviews that the previous version of the app imported
  * while this one was being deployed: the data migration had already run, and
  * that version does not queue. Same rules as the migration (20261202090100),
  * plus one: a row whose review already has that original URL is left as it
  * is, because the unique index would reject it.
+ *
+ * This only exists for the deploy window, so it only looks at photos created
+ * in the last 7 days; the (copyStatus, createdAt, id) index keeps that cheap
+ * however many storefront photos (also NONE) other shops have.
+ *
+ * Database errors here quote rows, and so photo URLs. None of them leaves
+ * this function: a unique violation means another process queued the same
+ * photo first, and the next pass tries again; anything else becomes an error
+ * with a fixed message.
  */
-async function adoptUnqueuedPhotos(shopId: string): Promise<void> {
+async function adoptUnqueuedPhotos(shopId: string, now: Date): Promise<void> {
+  try {
+    await adopt(shopId, later(now, -ADOPTION_WINDOW));
+  } catch (error) {
+    if (isUniqueViolation(error)) return;
+    throw new Error("Could not queue the photos of a recent import.");
+  }
+}
+
+async function adopt(shopId: string, since: Date): Promise<void> {
   const found = await db.$queryRaw<{ id: string }[]>`
     SELECT p."id"
     FROM "ReviewPhoto" p
     WHERE p."copyStatus" = 'NONE'
+      AND p."createdAt" >= ${timestamp(since)}
       AND p."sourceUrl" IS NULL
       AND octet_length(p."url") <= 2048
       AND (SELECT r."shopId" FROM "Review" r
@@ -281,6 +312,10 @@ async function submitBatch(
     undecided.delete(result.key);
 
     if ("fileId" in result) {
+      // If this pass took longer than its lease (createFiles running over 10
+      // minutes), another pass may have sent the photo again: this write is
+      // then refused, and the file just created stays in the merchant's Files
+      // without any photo pointing at it.
       const written = await settle(photo, "PENDING", lease, {
         copyStatus: "SUBMITTED",
         shopifyFileId: result.fileId,
@@ -333,9 +368,19 @@ async function checkBatch(
   } catch (error) {
     if (!(error instanceof FilesError)) throw error;
     // Nothing was learned about any file, so nothing is decided, not even for
-    // a photo that has waited a day: it may well be ready.
+    // a photo that has waited a day: it may well be ready. Only when the
+    // question itself has kept failing for two days is the photo sent again;
+    // throttling and a missing permission say nothing about it, ever.
     const denied = error instanceof FilesAccessError;
+    const plain = !denied && !(error instanceof FilesThrottledError);
     for (const photo of photos) {
+      const age = now.getTime() - (photo.submittedAt?.getTime() ?? 0);
+      if (plain && age > UNREADABLE_LIMIT) {
+        const data = failedAttempt(photo, classifyCopyFailure(null, null), now);
+        const written = await settle(photo, "SUBMITTED", lease, data);
+        if (written && data.copyStatus === "FAILED") counts.failed += 1;
+        continue;
+      }
       await settle(photo, "SUBMITTED", lease, {
         nextAttemptAt: denied ? null : later(now, PAUSE),
       });
@@ -426,7 +471,7 @@ export async function copyPhotosForShop(
     allowed = false;
   }
 
-  if (allowed) await adoptUnqueuedPhotos(shopId);
+  if (allowed) await adoptUnqueuedPhotos(shopId, now);
   // A lost permission stops the pass where it is.
   allowed = allowed && (await submitBatch(shopId, admin, now, counts));
   allowed = allowed && (await checkBatch(shopId, admin, now, counts));

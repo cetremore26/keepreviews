@@ -66,7 +66,7 @@ async function photo(
       url: source(n),
       sourceUrl: source(n),
       copyStatus: "PENDING",
-      createdAt: new Date(Date.UTC(2026, 10, 1) + ++sequence * SECOND),
+      createdAt: at(-24 * HOUR + ++sequence * SECOND),
       ...data,
     },
   });
@@ -127,7 +127,10 @@ afterEach(() => vi.restoreAllMocks());
 
 afterAll(async () => {
   await resetDatabase();
-  // Statistics from the large-shop test would mislead whatever runs next.
+  // The large-shop test's bloat and statistics would mislead whatever runs
+  // next.
+  await db.$executeRaw`REINDEX TABLE "Review"`;
+  await db.$executeRaw`REINDEX TABLE "ReviewPhoto"`;
   await db.$executeRaw`ANALYZE "Review"`;
   await db.$executeRaw`ANALYZE "ReviewPhoto"`;
   await db.$disconnect();
@@ -949,6 +952,33 @@ describe("failures", () => {
     }
   });
 
+  it("a photo whose file cannot be read for two days is sent again", async () => {
+    const fake = fakeFilesAdmin();
+    const id = await photo(await review(), 1);
+    await copyPhotosForShop(shopId, fake, T0);
+    const broken = intercept(fake, "nodes(", serverError);
+    const throttled = intercept(fake, "nodes(", () => graphqlError("THROTTLED"));
+
+    await copyPhotosForShop(shopId, broken, at(48 * HOUR));
+    expect(await row(id)).toMatchObject({ copyStatus: "SUBMITTED", attempts: 0 });
+    // Throttling says nothing about the file, however long it lasts.
+    await copyPhotosForShop(shopId, throttled, at(49 * HOUR));
+    expect(await row(id)).toMatchObject({ copyStatus: "SUBMITTED", attempts: 0 });
+
+    const late = 50 * HOUR;
+    await copyPhotosForShop(shopId, broken, at(late));
+    expect(await row(id)).toMatchObject({
+      copyStatus: "PENDING",
+      attempts: 1,
+      lastError: OTHER_REASON,
+      shopifyFileId: null,
+      submittedAt: null,
+      nextAttemptAt: at(late + MINUTE),
+    });
+    // Its state is unknown, so it is not deleted.
+    expect(fake.calls.delete).toBe(0);
+  });
+
   it("a plain failure while checking leaves the photo submitted", async () => {
     const fake = fakeFilesAdmin();
     const id = await photo(await review(), 1);
@@ -1291,6 +1321,94 @@ describe("photos the previous version imported during a deploy", () => {
   // As that version stores them: no status, no original URL.
   const old = { copyStatus: "NONE", sourceUrl: null } as const;
 
+  // Run inside a test so a failure cannot leave the trigger behind.
+  async function withTrigger(body: string, work: () => Promise<void>) {
+    await db.$executeRawUnsafe(
+      `CREATE FUNCTION kr_test_adoption() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN ${body} RETURN NEW; END $$`,
+    );
+    await db.$executeRawUnsafe(
+      `CREATE TRIGGER kr_test_adoption BEFORE UPDATE ON "ReviewPhoto" FOR EACH ROW
+       WHEN (OLD."copyStatus" = 'NONE' AND NEW."copyStatus" = 'PENDING' AND NEW."url" LIKE '%secret%')
+       EXECUTE FUNCTION kr_test_adoption()`,
+    );
+    try {
+      await work();
+    } finally {
+      await db.$executeRawUnsafe(`DROP TRIGGER IF EXISTS kr_test_adoption ON "ReviewPhoto"`);
+      await db.$executeRawUnsafe(`DROP FUNCTION IF EXISTS kr_test_adoption()`);
+    }
+  }
+  const logSpies = () =>
+    (["log", "info", "warn", "error"] as const).map((name) =>
+      vi.spyOn(console, name).mockImplementation(() => {}),
+    );
+  const mentions = (calls: unknown[][], text: string) =>
+    calls.some((args) => args.some((arg) => String(arg).includes(text)));
+
+  it("survive the same photo being queued under them, and say nothing of its URL", async () => {
+    const admin = fakeFilesAdmin();
+    const racing = await photo(await review(), "secret", old);
+    const other = await photo(await review(), 2, old);
+    const before = [await row(racing), await row(other)];
+    const logs = logSpies();
+
+    // Another process queues the same photo between the check and the write.
+    // The failed statement takes that row back with it, which is fine: here
+    // it only exists to make the write collide.
+    await withTrigger(
+      `INSERT INTO "ReviewPhoto" ("id", "reviewId", "url", "sourceUrl", "copyStatus")
+       VALUES ('raced', NEW."reviewId", NEW."url", NEW."url", 'PENDING');`,
+      async () => {
+        expect(await copyPhotosForShop(shopId, admin, T0)).toMatchObject({
+          blocked: false,
+          submitted: 0,
+        });
+      },
+    );
+
+    expect([await row(racing), await row(other)]).toEqual(before);
+    for (const log of logs) expect(mentions(log.mock.calls, "secret")).toBe(false);
+
+    // The next pass queues them.
+    await copyPhotosForShop(shopId, admin, at(MINUTE));
+    for (const id of [racing, other]) {
+      expect(await row(id)).toMatchObject({ copyStatus: "SUBMITTED", legacyVisible: true });
+    }
+  });
+
+  it("report any other database failure without its details", async () => {
+    const admin = fakeFilesAdmin();
+    await photo(await review(), "secret", old);
+    const logs = logSpies();
+
+    let thrown: unknown;
+    await withTrigger(`RAISE EXCEPTION 'refused %', NEW."url";`, async () => {
+      thrown = await copyPhotosForShop(shopId, admin, T0).catch((error) => error);
+    });
+
+    expect(thrown).toBeInstanceOf(Error);
+    const error = thrown as Error & { cause?: unknown; meta?: unknown };
+    expect(error.message).not.toContain("secret");
+    expect(error.message).not.toContain("refused");
+    expect(error.cause).toBeUndefined();
+    expect(error.meta).toBeUndefined();
+    expect(JSON.stringify(error)).not.toContain("secret");
+    for (const log of logs) expect(mentions(log.mock.calls, "secret")).toBe(false);
+  });
+
+  it("are only looked for among photos of the last 7 days", async () => {
+    const admin = fakeFilesAdmin();
+    const reviewId = await review();
+    const recent = await photo(reviewId, 1, { ...old, createdAt: at(-7 * 24 * HOUR) });
+    const older = await photo(reviewId, 2, { ...old, createdAt: at(-7 * 24 * HOUR - 1) });
+    const before = await row(older);
+
+    await copyPhotosForShop(shopId, admin, T0);
+
+    expect(await row(recent)).toMatchObject({ copyStatus: "SUBMITTED", legacyVisible: true });
+    expect(await row(older)).toEqual(before);
+  });
+
   it("are queued like the data migration does, and sent", async () => {
     const admin = fakeFilesAdmin();
     const id = await photo(await review(), 1, old);
@@ -1485,12 +1603,18 @@ describe("a shop with many photos", () => {
   // Joining photos to reviews then makes the planner rescan the shop's reviews
   // for every photo: at 50,000 photos, a claim written as a join and without
   // the (copyStatus, createdAt, id) index took over 90 s, and a shop-driven
-  // count over 30 s. The bound is far below that and far above what the
-  // queries need here (under 0.6 s each).
+  // count over 30 s; the queries need under 0.6 s each here.
+  //
+  // The bound is loose on purpose and catches a quadratic plan, not a slower
+  // shape. Repeated large loads bloat the indexes, and on bloated indexes with
+  // stale statistics even primary-key lookups lose to a sequential scan (runs
+  // took up to 18 s), so the tables are reindexed before and after.
   it(
     "is handled quickly when the statistics are stale",
     async () => {
       const admin = fakeFilesAdmin();
+      await db.$executeRaw`REINDEX TABLE "Review"`;
+      await db.$executeRaw`REINDEX TABLE "ReviewPhoto"`;
       const otherReview = await review(otherShopId, { source: "STOREFRONT" });
       await db.$executeRaw`
         INSERT INTO "ReviewPhoto" ("id", "reviewId", "url")
@@ -1522,7 +1646,7 @@ describe("a shop with many photos", () => {
       expect(failures.result).toHaveLength(200);
       expect(retry.result).toBe(15_950);
       for (const { elapsed } of [pass, progress, failures, retry]) {
-        expect(elapsed).toBeLessThan(3000);
+        expect(elapsed).toBeLessThan(10_000);
       }
     },
     60_000,
