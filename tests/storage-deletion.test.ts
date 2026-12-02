@@ -693,6 +693,33 @@ describe("a deletion stuck for 7 days", () => {
   });
 });
 
+describe("finished deletions", () => {
+  it("are deleted 30 days after they finished, and nothing else is", async () => {
+    const old = await deletion({ doneAt: at(-31 * DAY) });
+    const edge = await deletion({ doneAt: at(-30 * DAY + MINUTE) });
+    const pending = await deletion({ createdAt: at(-90 * DAY) });
+    const later = await deletion({
+      nextAttemptAt: at(HOUR),
+      createdAt: at(-90 * DAY),
+    });
+
+    expect(await run()).toEqual({ done: 1, waiting: 1 });
+
+    const left = (await db.storageDeletion.findMany()).map((r) => r.id);
+    expect(left).not.toContain(old);
+    expect(left).toContain(edge);
+    expect(left).toContain(later);
+    // The pending row was due, so this run finished it; it is kept for 30 days.
+    expect(left).toContain(pending);
+  });
+
+  it("are deleted even when nothing is due", async () => {
+    const old = await deletion({ doneAt: at(-40 * DAY) });
+    expect(await run()).toEqual({ done: 0, waiting: 0 });
+    expect(await db.storageDeletion.count({ where: { id: old } })).toBe(0);
+  });
+});
+
 describe("logs", () => {
   it("never hold a path, a shop domain or a URL", async () => {
     storage.fill(SHOP, 3);

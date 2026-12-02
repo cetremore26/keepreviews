@@ -45,6 +45,7 @@ const RETRY_WAITS = [MINUTE, 10 * MINUTE, HOUR, 6 * HOUR, DAY];
 const PAUSE = MINUTE;
 const STUCK_AFTER = 7 * DAY;
 const WARN_EVERY = DAY;
+const KEEP_DONE_FOR = 30 * DAY;
 
 const SHOP_DOMAIN = /^[a-z0-9][a-z0-9-]*\.myshopify\.com$/;
 
@@ -298,6 +299,12 @@ export async function processStorageDeletions(
   const { now } = resolved;
 
   try {
+    // A finished row still names the shop, so it goes once nobody needs it to
+    // show the request was carried out.
+    await db.storageDeletion.deleteMany({
+      where: { doneAt: { lt: new Date(now().getTime() - KEEP_DONE_FOR) } },
+    });
+
     let done = 0;
     while (now() < deadline) {
       const claimedAt = now();

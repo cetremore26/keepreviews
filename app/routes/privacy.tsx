@@ -3,7 +3,7 @@ export default function Privacy() {
     <div style={{ maxWidth: 720, margin: "0 auto", padding: "3rem 1.5rem", fontFamily: "system-ui, sans-serif", lineHeight: 1.6, color: "#1a1a1a" }}>
       <h1>KeepReviews Privacy Policy</h1>
       <p>
-        <em>Last updated: December 2, 2026</em>
+        <em>Last updated: December 3, 2026</em>
       </p>
 
       <p>
@@ -106,24 +106,19 @@ export default function Privacy() {
         </li>
         <li>
           If a customer asks you to delete their personal data, KeepReviews
-          supports Shopify's standard data erasure request: the customer's
-          name and email are removed from their review immediately, while
-          the review text and rating remain (a product opinion isn't
-          itself personal data).
+          follows Shopify's standard data erasure request: when Shopify sends
+          it, the customer's name and email are removed from their reviews and
+          their review photos are deleted, including copies in your Shopify
+          Files when the app has access to them. The review text and rating
+          remain (a product opinion isn't itself personal data).
         </li>
         <li>
-          If you uninstall the app, your store's reviews and reviewer names
-          and emails are permanently deleted from KeepReviews' database after
-          Shopify's standard compliance waiting period. Photos customers
-          uploaded through the review form are not yet removed from file
-          storage automatically at that point; contact us at{" "}
-          <a href="mailto:soporte@keepreviews.c3lect.com">
-            soporte@keepreviews.c3lect.com
-          </a>{" "}
-          and we will delete them. Photos saved to your Shopify Files stay in
-          your store: they belong to you, and you can delete them from
-          Content &gt; Files. After uninstalling, the app no longer has access
-          to delete them.
+          If you uninstall the app, your store's reviews, reviewer names and
+          emails, and the photos customers uploaded through the review form
+          are permanently deleted after Shopify's standard compliance waiting
+          period. Photos saved to your Shopify Files stay in your store: they
+          belong to you, and you can delete them from Content &gt; Files.
+          After uninstalling, the app no longer has access to delete them.
         </li>
       </ul>
 
