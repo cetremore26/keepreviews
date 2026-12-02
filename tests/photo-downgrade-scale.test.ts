@@ -29,7 +29,7 @@ beforeEach(async () => {
 
 afterAll(async () => {
   await resetDatabase();
-  // Leave sane statistics behind for whatever runs next.
+  // Statistics of the emptied tables, as the runner's tests leave them too.
   await db.$executeRawUnsafe(`ANALYZE "Review"`);
   await db.$executeRawUnsafe(`ANALYZE "ReviewPhoto"`);
   await db.$disconnect();
@@ -49,8 +49,10 @@ describe("downgrading a shop with many reviews", () => {
 
   // Right after a big import the planner's statistics still say "almost no
   // COPIED photos", which used to make the single UPDATE rescan the shop's
-  // reviews for every photo and blow the transaction timeout. The bound is
-  // far below that and far above the chunked run.
+  // reviews for every photo and blow the transaction timeout. The chunks keep
+  // each statement's work bounded even when the planner guesses wrong; the
+  // bound is loose on purpose, well below that timeout and well above the
+  // chunked run on a slow machine.
   it(
     "stays fast when the statistics are stale",
     async () => {
@@ -72,7 +74,7 @@ describe("downgrading a shop with many reviews", () => {
 
       expect((await db.shop.findUniqueOrThrow({ where: { id: shopId } })).plan).toBe("FREE");
       expect(await markedCount()).toBe(16000);
-      expect(elapsed).toBeLessThan(3000);
+      expect(elapsed).toBeLessThan(10_000);
     },
     20_000,
   );

@@ -1321,17 +1321,19 @@ describe("photos the previous version imported during a deploy", () => {
   // As that version stores them: no status, no original URL.
   const old = { copyStatus: "NONE", sourceUrl: null } as const;
 
-  // Run inside a test so a failure cannot leave the trigger behind.
+  // Dropped in finally so a failing test cannot leave the trigger behind, and
+  // replaced rather than created so a run killed halfway cannot break the next.
   async function withTrigger(body: string, work: () => Promise<void>) {
-    await db.$executeRawUnsafe(
-      `CREATE FUNCTION kr_test_adoption() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN ${body} RETURN NEW; END $$`,
-    );
-    await db.$executeRawUnsafe(
-      `CREATE TRIGGER kr_test_adoption BEFORE UPDATE ON "ReviewPhoto" FOR EACH ROW
-       WHEN (OLD."copyStatus" = 'NONE' AND NEW."copyStatus" = 'PENDING' AND NEW."url" LIKE '%secret%')
-       EXECUTE FUNCTION kr_test_adoption()`,
-    );
     try {
+      await db.$executeRawUnsafe(
+        `CREATE OR REPLACE FUNCTION kr_test_adoption() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN ${body} RETURN NEW; END $$`,
+      );
+      await db.$executeRawUnsafe(`DROP TRIGGER IF EXISTS kr_test_adoption ON "ReviewPhoto"`);
+      await db.$executeRawUnsafe(
+        `CREATE TRIGGER kr_test_adoption BEFORE UPDATE ON "ReviewPhoto" FOR EACH ROW
+         WHEN (OLD."copyStatus" = 'NONE' AND NEW."copyStatus" = 'PENDING' AND NEW."url" LIKE '%secret%')
+         EXECUTE FUNCTION kr_test_adoption()`,
+      );
       await work();
     } finally {
       await db.$executeRawUnsafe(`DROP TRIGGER IF EXISTS kr_test_adoption ON "ReviewPhoto"`);

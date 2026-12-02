@@ -74,8 +74,8 @@ export async function setShopPlan(
       // the shop's photos: right after a big import the planner's statistics
       // still describe a table with almost no COPIED rows, so it picks a plan
       // that rescans the shop's reviews for every photo and the downgrade
-      // runs out of time. A bounded list of ids makes each statement a plain
-      // index lookup whatever the statistics say.
+      // runs out of time. A bounded list of ids keeps each statement's work
+      // bounded even when the planner guesses wrong.
       if (current.plan === "PRO") {
         const reviews = await tx.review.findMany({
           where: { shopId: current.id },
