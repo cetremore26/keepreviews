@@ -39,7 +39,7 @@ const SUBMITTED_LIMIT = 24 * HOUR;
  *  so a batch that always breaks the query cannot wait forever. */
 const UNREADABLE_LIMIT = 48 * HOUR;
 /** How far back adoption looks; see adoptUnqueuedPhotos. */
-const ADOPTION_WINDOW = 7 * 24 * HOUR;
+export const ADOPTION_WINDOW = 7 * 24 * HOUR;
 const MAX_ATTEMPTS = 5;
 /** Wait after the 1st, 2nd, 3rd and 4th failed attempt. */
 const RETRY_WAITS = [MINUTE, 10 * MINUTE, HOUR, 6 * HOUR];
@@ -156,6 +156,8 @@ async function adoptUnqueuedPhotos(shopId: string, now: Date): Promise<void> {
 }
 
 async function adopt(shopId: string, since: Date): Promise<void> {
+  // shopsWithPhotosToCopy in photo-copy-runner.server.ts finds the shops with
+  // photos to adopt by these same rules: change both together.
   const found = await db.$queryRaw<{ id: string }[]>`
     SELECT p."id"
     FROM "ReviewPhoto" p

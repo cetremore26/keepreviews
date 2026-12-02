@@ -6,9 +6,11 @@ import { action as cronAction } from "../app/routes/cron.copy-review-photos";
 import { action as scopesUpdateAction } from "../app/routes/webhooks.app.scopes_update";
 import {
   describeFailure,
+  offlineAdmin,
   runAllPhotoCopies,
   runPhotoCopies,
   startPhotoCopies,
+  unrefSleep,
   whenPhotoCopiesIdle,
   type AdminForShop,
 } from "../app/services/photo-copy-runner.server";
@@ -137,6 +139,12 @@ const logSpies = () =>
   (["log", "info", "warn", "error"] as const).map((name) =>
     vi.spyOn(console, name).mockImplementation(() => {}),
   );
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => (resolve = done));
+  return { promise, resolve };
+}
+
 const logged = (spies: ReturnType<typeof logSpies>) =>
   spies.flatMap((spy) => spy.mock.calls.map((args) => args.map(String).join(" ")));
 
@@ -291,20 +299,83 @@ describe("startPhotoCopies", () => {
       [SHOP_DOMAIN, fakeFilesAdmin({ scopes: [] })],
       [OTHER_DOMAIN, fakeFilesAdmin({ scopes: [] })],
     ]);
-    const adminFor = vi.fn(async (domain: string) => admins.get(domain) ?? null);
+    const inFlight = new Map<string, number>();
+    const most = new Map<string, number>();
+    const adminFor = async (domain: string) => {
+      inFlight.set(domain, (inFlight.get(domain) ?? 0) + 1);
+      most.set(domain, Math.max(most.get(domain) ?? 0, inFlight.get(domain)!));
+      // Let any other loop for the shop catch up before this one goes on.
+      await new Promise((done) => setImmediate(done));
+      inFlight.set(domain, inFlight.get(domain)! - 1);
+      return admins.get(domain) ?? null;
+    };
 
     startPhotoCopies(SHOP_DOMAIN, { adminFor });
     startPhotoCopies(SHOP_DOMAIN, { adminFor });
     startPhotoCopies(OTHER_DOMAIN, { adminFor });
     await whenPhotoCopiesIdle();
 
-    expect(admins.get(SHOP_DOMAIN)!.calls.scopes).toBe(1);
+    // One loop per shop, never two passes at once. The second start makes the
+    // shop's loop run once more, one pass after the other.
+    expect(Object.fromEntries(most)).toEqual({ [SHOP_DOMAIN]: 1, [OTHER_DOMAIN]: 1 });
+    expect(admins.get(SHOP_DOMAIN)!.calls.scopes).toBe(2);
     expect(admins.get(OTHER_DOMAIN)!.calls.scopes).toBe(1);
 
     // Once a loop is over, the next start runs a new one.
     startPhotoCopies(SHOP_DOMAIN, { adminFor });
     await whenPhotoCopiesIdle();
-    expect(admins.get(SHOP_DOMAIN)!.calls.scopes).toBe(2);
+    expect(admins.get(SHOP_DOMAIN)!.calls.scopes).toBe(3);
+  });
+
+  it("a start during a loop's last pass makes it run once more", async () => {
+    const admin = fakeFilesAdmin({ scopes: [] });
+    const entered = deferred();
+    const gate = deferred();
+    let calls = 0;
+    const adminFor = async () => {
+      calls += 1;
+      if (calls === 1) {
+        entered.resolve();
+        await gate.promise;
+      }
+      return admin;
+    };
+
+    startPhotoCopies(SHOP_DOMAIN, { adminFor });
+    await entered.promise;
+    // The loop's only pass is under way and will find it may not go on.
+    startPhotoCopies(SHOP_DOMAIN, { adminFor });
+    gate.resolve();
+    await whenPhotoCopiesIdle();
+
+    expect(calls).toBe(2);
+    expect(admin.calls.scopes).toBe(2);
+  });
+
+  it("runs once more with a fresh deadline when its own is spent", async () => {
+    const admin = fakeFilesAdmin({ scopes: [] });
+    const time = fakeTime();
+    const entered = deferred();
+    const gate = deferred();
+    let calls = 0;
+    const adminFor = async () => {
+      calls += 1;
+      if (calls === 1) {
+        entered.resolve();
+        await gate.promise;
+        // A pass that outlasts the loop's 10 minutes.
+        time.advance(11 * MINUTE);
+      }
+      return admin;
+    };
+
+    startPhotoCopies(SHOP_DOMAIN, { adminFor, ...time });
+    await entered.promise;
+    startPhotoCopies(SHOP_DOMAIN, { adminFor, ...time });
+    gate.resolve();
+    await whenPhotoCopiesIdle();
+
+    expect(admin.calls.scopes).toBe(2);
   });
 
   it("never throws, even when adminFor does", async () => {
@@ -338,6 +409,86 @@ describe("startPhotoCopies", () => {
     startPhotoCopies(SHOP_DOMAIN);
     await whenPhotoCopiesIdle();
     expect(logged(spies)).toEqual([`Photo copies for ${SHOP_DOMAIN} stopped: Error`]);
+  });
+});
+
+describe("one caller at a time for a shop's admin", () => {
+  // Getting the admin is where the library refreshes an expiring token, with
+  // no lock: two at once could both spend the same refresh token.
+  it("a running loop and a cron run never ask for the same shop's admin at once", async () => {
+    const admin = fakeFilesAdmin({ scopes: [] });
+    await photo(await review(), 1);
+    const entered = deferred();
+    const gate = deferred();
+    let calls = 0;
+    let inFlight = 0;
+    let most = 0;
+    // Only the first call waits, so any second call would overlap it.
+    const adminFor = async () => {
+      calls += 1;
+      inFlight += 1;
+      most = Math.max(most, inFlight);
+      try {
+        if (calls === 1) {
+          entered.resolve();
+          await gate.promise;
+        }
+        return admin;
+      } finally {
+        inFlight -= 1;
+      }
+    };
+
+    startPhotoCopies(SHOP_DOMAIN, { adminFor });
+    await entered.promise;
+    const result = await runAllPhotoCopies(at(MINUTE), { adminFor, ...fakeTime() });
+    const whileLoopWaited = { most, calls };
+    gate.resolve();
+    await whenPhotoCopiesIdle();
+
+    expect(result).toEqual({ shops: 1 });
+    expect(whileLoopWaited).toEqual({ most: 1, calls: 1 });
+    expect(admin.calls.scopes).toBe(1);
+  });
+
+  it("two lookups of one shop's offline session at once reach the library once", async () => {
+    const admin = fakeFilesAdmin();
+    shopify.admin.mockImplementation(async () => ({ admin, session: {} }));
+
+    const [first, second] = await Promise.all([offlineAdmin(SHOP_DOMAIN), offlineAdmin(SHOP_DOMAIN)]);
+    expect(first).toBe(admin);
+    expect(second).toBe(admin);
+    expect(shopify.admin).toHaveBeenCalledTimes(1);
+
+    // Once it has settled, the next lookup asks again: by then the token may
+    // be due for a refresh. Other shops are not held up, and a failure clears
+    // too.
+    const [again, other] = await Promise.all([
+      offlineAdmin(SHOP_DOMAIN),
+      offlineAdmin(OTHER_DOMAIN),
+    ]);
+    expect(again).toBe(admin);
+    expect(other).toBe(admin);
+    expect(shopify.admin.mock.calls).toEqual([[SHOP_DOMAIN], [SHOP_DOMAIN], [OTHER_DOMAIN]]);
+    shopify.admin.mockRejectedValueOnce(new Error("refresh failed"));
+    await expect(offlineAdmin(OTHER_DOMAIN)).rejects.toThrow("refresh failed");
+    expect(await offlineAdmin(OTHER_DOMAIN)).toBe(admin);
+    expect(shopify.admin).toHaveBeenCalledTimes(5);
+  });
+});
+
+describe("unrefSleep", () => {
+  it("does not keep the process alive while it waits", async () => {
+    const timers = () => process.getActiveResourcesInfo().filter((r) => r === "Timeout").length;
+    const before = timers();
+
+    const waiting = unrefSleep(20);
+    expect(timers()).toBe(before);
+    // The measure itself works: an ordinary timer does count.
+    const held = new Promise((done) => setTimeout(done, 20));
+    expect(timers()).toBe(before + 1);
+
+    await Promise.all([waiting, held]);
   });
 });
 
@@ -530,6 +681,28 @@ describe("cron route", () => {
     expect(shopify.admin).not.toHaveBeenCalled();
   });
 
+  it("answers a fixed 500 when the shops cannot be listed, and logs nothing of the cause", async () => {
+    vi.stubEnv("CRON_SECRET", "test-cron-secret");
+    await photo(await review(), 1);
+    const spies = logSpies();
+
+    // A real failure of the query, not a stand-in for the client: spying on
+    // Prisma's client breaks it for the tests that follow.
+    await db.$executeRaw`ALTER TABLE "Shop" RENAME COLUMN "domain" TO "domainHidden"`;
+    let response: Response;
+    try {
+      response = await post({ "x-cron-secret": "test-cron-secret" });
+    } finally {
+      await db.$executeRaw`ALTER TABLE "Shop" RENAME COLUMN "domainHidden" TO "domain"`;
+    }
+
+    expect(response.status).toBe(500);
+    expect(await response.text()).toBe("Could not run the photo copies.");
+    expect(logged(spies)).toEqual([
+      "Could not list the shops with photos to copy: PrismaClientKnownRequestError, code P2010",
+    ]);
+  });
+
   it("gives every shop with photos due a pass and says how many", async () => {
     vi.stubEnv("CRON_SECRET", "test-cron-secret");
     const admin = fakeFilesAdmin({ scopes: [] });
@@ -591,6 +764,25 @@ describe("scopes_update webhook", () => {
     release();
     await whenPhotoCopiesIdle();
     expect(files.calls.scopes).toBe(1);
+  });
+
+  it("answers a delivery without a session or a scope list, and starts nothing", async () => {
+    shopify.webhook.mockResolvedValue({
+      payload: {},
+      session: undefined,
+      topic: "APP_SCOPES_UPDATE",
+      shop: SHOP_DOMAIN,
+    });
+
+    const response = await scopesUpdateAction({
+      request: new Request("https://keepreviews.test/webhooks/app/scopes_update", { method: "POST" }),
+      params: {},
+      context: {},
+    } as never);
+    await whenPhotoCopiesIdle();
+
+    expect(response.status).toBe(200);
+    expect(shopify.admin).not.toHaveBeenCalled();
   });
 
   it("does not start them when the new scopes do not include write_files", async () => {

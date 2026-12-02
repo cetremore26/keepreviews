@@ -22,6 +22,6 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     // The merchant has just allowed Shopify Files: copy the photos waiting
     // for it now rather than at the next cron. Not awaited, so Shopify gets
     // its answer at once.
-    if (current.includes("write_files")) startPhotoCopies(shop);
+    if (Array.isArray(current) && current.includes("write_files")) startPhotoCopies(shop);
     return new Response();
 };

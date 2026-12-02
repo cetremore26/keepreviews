@@ -1,6 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import db from "../db.server";
-import { copyPhotosForShop } from "./photo-copy.server";
+import { ADOPTION_WINDOW, copyPhotosForShop } from "./photo-copy.server";
 import type { AdminClient } from "./shopify-files.server";
 
 /**
@@ -15,15 +15,12 @@ import type { AdminClient } from "./shopify-files.server";
 
 const SECOND = 1000;
 const MINUTE = 60 * SECOND;
-const DAY = 24 * 60 * MINUTE;
 
 /** How long an in-process loop may go on; the cron covers what is left. */
 const LOOP_LIMIT = 10 * MINUTE;
 /** The longest wait between passes, even when nothing is due sooner: photos
  *  imported meanwhile should not wait for the ones already queued. */
 const MAX_WAIT = 10 * SECOND;
-/** Same window as adoption in photo-copy.server. */
-const ADOPTION_WINDOW = 7 * DAY;
 
 /** null when the shop has no offline session, so nothing can be done for it. */
 export type AdminForShop = (domain: string) => Promise<AdminClient | null>;
@@ -38,12 +35,44 @@ export type RunnerDeps = {
 
 type Shop = { id: string; domain: string };
 
-async function offlineAdmin(domain: string): Promise<AdminClient | null> {
-  // Imported here so that loading the runner does not load the app's Shopify
-  // configuration. With expiringOfflineAccessTokens the library refreshes
-  // the token itself.
-  const { unauthenticated } = await import("../shopify.server");
-  const { SessionNotFoundError } = await import("@shopify/shopify-app-remix/server");
+/** Lookups of a shop's offline session under way, by shop domain. */
+const adminLookups = new Map<string, Promise<AdminClient | null>>();
+
+/**
+ * The default adminFor. Getting the admin is where the library refreshes an
+ * expiring token, and it does so without a lock: two lookups at once could
+ * both spend the same refresh token and leave the shop with a dead session.
+ * So a lookup already under way for the shop is shared, and forgotten as
+ * soon as it settles.
+ */
+export function offlineAdmin(domain: string): Promise<AdminClient | null> {
+  const underWay = adminLookups.get(domain);
+  if (underWay) return underWay;
+  const lookup = lookUpOfflineAdmin(domain).finally(() => adminLookups.delete(domain));
+  adminLookups.set(domain, lookup);
+  return lookup;
+}
+
+let shopifyModules:
+  | Promise<[typeof import("../shopify.server"), typeof import("@shopify/shopify-app-remix/server")]>
+  | undefined;
+
+/** Imported here so that loading the runner does not load the app's Shopify
+ *  configuration; once, so that lookups for several shops at once share it. */
+function loadShopify() {
+  if (!shopifyModules) {
+    shopifyModules = Promise.all([
+      import("../shopify.server"),
+      import("@shopify/shopify-app-remix/server"),
+    ]);
+    shopifyModules.catch(() => (shopifyModules = undefined));
+  }
+  return shopifyModules;
+}
+
+async function lookUpOfflineAdmin(domain: string): Promise<AdminClient | null> {
+  // With expiringOfflineAccessTokens the library refreshes the token itself.
+  const [{ unauthenticated }, { SessionNotFoundError }] = await loadShopify();
   try {
     const { admin } = await unauthenticated.admin(domain);
     return admin;
@@ -53,8 +82,9 @@ async function offlineAdmin(domain: string): Promise<AdminClient | null> {
   }
 }
 
-// Not kept alive by its own timer: a loop must never hold up a shutdown.
-const unrefSleep = (ms: number) => delay(ms, undefined, { ref: false });
+/** The default sleep. Not kept alive by its own timer: a loop must never hold
+ *  up a shutdown. */
+export const unrefSleep = (ms: number) => delay(ms, undefined, { ref: false });
 
 function resolve(deps: RunnerDeps) {
   return {
@@ -121,9 +151,15 @@ async function takeTurn(
 /**
  * Gives the shops one pass each in turn until none has anything due or the
  * deadline comes, so that a shop with thousands of photos cannot keep the
- * others waiting. A pass started before the deadline may end after it.
+ * others waiting. A pass started before the deadline may end after it. A shop
+ * for which `skip` says yes when its turn comes leaves the rotation.
  */
-async function rotate(shops: Shop[], deadline: Date, deps: ReturnType<typeof resolve>) {
+async function rotate(
+  shops: Shop[],
+  deadline: Date,
+  deps: ReturnType<typeof resolve>,
+  skip: (domain: string) => boolean = () => false,
+) {
   const turns = shops.map((shop) => ({ shop, dueAt: deps.now() }));
   while (turns.length > 0) {
     const current = deps.now();
@@ -137,6 +173,7 @@ async function rotate(shops: Shop[], deadline: Date, deps: ReturnType<typeof res
     }
 
     const [turn] = turns.splice(index, 1);
+    if (skip(turn.shop.domain)) continue;
     const dueAt = await takeTurn(turn.shop, deadline, deps);
     if (dueAt) turns.push({ shop: turn.shop, dueAt });
   }
@@ -159,9 +196,10 @@ export async function runPhotoCopies(
 
 /**
  * The shops worth a pass: photos due in the queue, or photos the previous
- * version imported during a deploy, which only a pass adopts (same rules as
- * adoptUnqueuedPhotos). Both halves walk an index of the queue, so the cost
- * follows what is waiting, not how many photos are already done.
+ * version imported during a deploy, which only a pass adopts. The second half
+ * has the same rules as adopt in photo-copy.server.ts: change both together.
+ * Both halves walk an index of the queue, so the cost follows what is
+ * waiting, not how many photos are already done.
  */
 async function shopsWithPhotosToCopy(now: Date): Promise<Shop[]> {
   const since = new Date(now.getTime() - ADOPTION_WINDOW);
@@ -214,23 +252,41 @@ export async function runAllPhotoCopies(
     console.error(`Could not list the shops with photos to copy: ${describeFailure(error)}`);
     throw new Error("Could not list the shops with photos to copy.");
   }
-  await rotate(shops, deadline, resolved);
+  // A shop with a loop of its own in this process is left to it: that loop is
+  // already doing the work, and two callers could refresh its token at once.
+  await rotate(shops, deadline, resolved, (domain) => running.has(domain));
   return { shops: shops.length };
 }
 
-/** Loops running in this process, by shop domain. */
-const running = new Map<string, Promise<void>>();
+/** Loops running in this process, by shop domain. `again` asks the loop for
+ *  one more run before it ends. */
+type Loop = { done: Promise<void>; again: boolean };
+const running = new Map<string, Loop>();
 
 /**
- * Starts copying a shop's photos in this process for up to 10 minutes, unless
- * it already is. Returns at once and never throws, so a request can call it
- * on its way out.
+ * Starts copying a shop's photos in this process for up to 10 minutes. If a
+ * loop for the shop is already running, it runs once more when it would have
+ * ended, so photos queued during its last pass are not left for the cron.
+ * Returns at once and never throws, so a request can call it on its way out.
  */
 export function startPhotoCopies(domain: string, deps: RunnerDeps = {}): void {
   try {
-    if (running.has(domain)) return;
-    const deadline = new Date(resolve(deps).now().getTime() + LOOP_LIMIT);
-    const loop = runPhotoCopies(domain, deadline, deps)
+    const current = running.get(domain);
+    if (current) {
+      current.again = true;
+      return;
+    }
+    const { now } = resolve(deps);
+    const loop: Loop = { done: Promise.resolve(), again: false };
+    loop.done = (async () => {
+      let deadline = new Date(0);
+      do {
+        loop.again = false;
+        // The first run, or one asked for after the loop's time was spent.
+        if (now() >= deadline) deadline = new Date(now().getTime() + LOOP_LIMIT);
+        await runPhotoCopies(domain, deadline, deps);
+      } while (loop.again);
+    })()
       .catch((error) => logFailure(domain, error))
       .finally(() => running.delete(domain));
     running.set(domain, loop);
@@ -241,5 +297,5 @@ export function startPhotoCopies(domain: string, deps: RunnerDeps = {}): void {
 
 /** Resolves once every loop started in this process has ended. */
 export async function whenPhotoCopiesIdle(): Promise<void> {
-  while (running.size > 0) await Promise.all(running.values());
+  while (running.size > 0) await Promise.all([...running.values()].map((loop) => loop.done));
 }

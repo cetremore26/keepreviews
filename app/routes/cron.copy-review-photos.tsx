@@ -18,6 +18,11 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     return new Response("Unauthorized", { status: 401 });
   }
 
-  const result = await runAllPhotoCopies(new Date(Date.now() + RUN_FOR_MS));
-  return json(result);
+  try {
+    return json(await runAllPhotoCopies(new Date(Date.now() + RUN_FOR_MS)));
+  } catch {
+    // Already logged without its details. Thrown on, Remix would log it again
+    // with whatever its message holds.
+    return new Response("Could not run the photo copies.", { status: 500 });
+  }
 };
