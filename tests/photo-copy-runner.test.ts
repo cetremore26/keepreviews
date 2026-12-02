@@ -102,6 +102,24 @@ const statuses = async (shop: string) => {
   return counts;
 };
 
+/** The offline session Shopify's library keeps for a shop, with the scopes
+ *  the shop has granted: write_files unless told otherwise. */
+async function session(
+  domain: string,
+  { scope = "read_products,read_orders,write_files", isOnline = false } = {},
+) {
+  await db.session.create({
+    data: {
+      id: isOnline ? `${domain}_1` : `offline_${domain}`,
+      shop: domain,
+      state: "",
+      isOnline,
+      accessToken: "test-token",
+      scope,
+    },
+  });
+}
+
 const ready = (admin: Fake, n: number | string) =>
   admin.setState(source(n), { fileStatus: "READY", imageUrl: cdn(n) });
 
@@ -160,7 +178,7 @@ afterEach(async () => {
   await whenPhotoCopiesIdle();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
-  await db.session.deleteMany({ where: { shop: { in: [SHOP_DOMAIN, OTHER_DOMAIN] } } });
+  await db.session.deleteMany({ where: { shop: { endsWith: ".myshopify.com" } } });
 });
 
 afterAll(async () => {
@@ -439,6 +457,7 @@ describe("one caller at a time for a shop's admin", () => {
       }
     };
 
+    await session(SHOP_DOMAIN);
     startPhotoCopies(SHOP_DOMAIN, { adminFor });
     await entered.promise;
     const result = await runAllPhotoCopies(at(MINUTE), { adminFor, ...fakeTime() });
@@ -493,7 +512,13 @@ describe("unrefSleep", () => {
 });
 
 describe("runAllPhotoCopies", () => {
-  it("a shop with no session is skipped and the next one runs", async () => {
+  // Shops that granted Files, unless a test says otherwise.
+  beforeEach(async () => {
+    await session(SHOP_DOMAIN);
+    await session(OTHER_DOMAIN);
+  });
+
+  it("a shop whose session cannot be had is skipped and the next one runs", async () => {
     const admin = fakeFilesAdmin();
     const time = fakeTime();
     await photo(await review(), 1);
@@ -581,6 +606,7 @@ describe("runAllPhotoCopies", () => {
     const ids: Record<string, string> = {};
     for (const domain of domains) {
       ids[domain] = (await db.shop.create({ data: { domain } })).id;
+      await session(domain);
     }
     const unadopted = (n: number, createdAt: Date) => ({
       sourceUrl: null,
@@ -615,6 +641,89 @@ describe("runAllPhotoCopies", () => {
       "d.myshopify.com",
     ]);
     expect(result).toEqual({ shops: 3 });
+  });
+
+  it("visits only shops whose offline session has write_files", async () => {
+    const time = fakeTime();
+    const domains = ["a", "b", "c", "d", "e", "f"].map((s) => `${s}.myshopify.com`);
+    const ids: Record<string, string> = {};
+    for (const [i, domain] of domains.entries()) {
+      ids[domain] = (await db.shop.create({ data: { domain } })).id;
+      await photo(await review(ids[domain]), `due-${i}`);
+    }
+    // Granted, wherever it comes in the list.
+    await session("a.myshopify.com");
+    await session("b.myshopify.com", { scope: "write_files,read_products" });
+    // Never granted, or taken back since.
+    await session("c.myshopify.com", { scope: "read_products,read_orders" });
+    // A scope that only looks like it.
+    await session("d.myshopify.com", { scope: "read_products,write_files_extra" });
+    // A scope never stored.
+    await db.session.create({
+      data: { id: "offline_e.myshopify.com", shop: "e.myshopify.com", state: "", accessToken: "t" },
+    });
+    // Only an online session has it: the runner works with the offline one.
+    await session("f.myshopify.com", { scope: "read_products" });
+    await session("f.myshopify.com", { isOnline: true });
+    const adminFor = vi.fn<AdminForShop>(async () => null);
+
+    const result = await runAllPhotoCopies(at(MINUTE), { adminFor, ...time });
+
+    expect(adminFor.mock.calls.map(([domain]) => domain).sort()).toEqual([
+      "a.myshopify.com",
+      "b.myshopify.com",
+    ]);
+    expect(result).toEqual({ shops: 2 });
+  });
+
+  it("visits a shop with only photos to adopt once it has write_files", async () => {
+    const time = fakeTime();
+    const domain = "adopt.myshopify.com";
+    const id = (await db.shop.create({ data: { domain } })).id;
+    // Imported by the previous version during a deploy, a day ago.
+    await photo(await review(id), 1, {
+      sourceUrl: null,
+      copyStatus: "NONE",
+      createdAt: at(-DAY),
+      url: source(1),
+    });
+    await session(domain, { scope: "read_products" });
+    const adminFor = vi.fn<AdminForShop>(async () => null);
+
+    expect(await runAllPhotoCopies(at(MINUTE), { adminFor, ...time })).toEqual({ shops: 0 });
+    expect(adminFor).not.toHaveBeenCalled();
+
+    await db.session.update({
+      where: { id: `offline_${domain}` },
+      data: { scope: "read_products,write_files" },
+    });
+    expect(await runAllPhotoCopies(at(MINUTE), { adminFor, ...time })).toEqual({ shops: 1 });
+    expect(adminFor).toHaveBeenCalledWith(domain);
+  });
+
+  it("throws a fixed error when the shops cannot be listed, and logs only what is safe", async () => {
+    const spies = logSpies();
+    const listShops = async () => {
+      throw new Prisma.PrismaClientKnownRequestError(`query failed for ${SECRET_URL}`, {
+        code: "P2010",
+        clientVersion: "test",
+      });
+    };
+    const adminFor = vi.fn<AdminForShop>(async () => null);
+    await photo(await review(), 1);
+
+    const thrown = await runAllPhotoCopies(at(MINUTE), {
+      adminFor,
+      listShops,
+      ...fakeTime(),
+    }).catch((error: unknown) => error);
+
+    expect(thrown).toBeInstanceOf(Error);
+    expect((thrown as Error).message).toBe("Could not list the shops with photos to copy.");
+    expect(adminFor).not.toHaveBeenCalled();
+    expect(logged(spies)).toEqual([
+      "Could not list the shops with photos to copy: PrismaClientKnownRequestError, code P2010",
+    ]);
   });
 
   it(
@@ -681,32 +790,11 @@ describe("cron route", () => {
     expect(shopify.admin).not.toHaveBeenCalled();
   });
 
-  it("answers a fixed 500 when the shops cannot be listed, and logs nothing of the cause", async () => {
-    vi.stubEnv("CRON_SECRET", "test-cron-secret");
-    await photo(await review(), 1);
-    const spies = logSpies();
-
-    // A real failure of the query, not a stand-in for the client: spying on
-    // Prisma's client breaks it for the tests that follow.
-    await db.$executeRaw`ALTER TABLE "Shop" RENAME COLUMN "domain" TO "domainHidden"`;
-    let response: Response;
-    try {
-      response = await post({ "x-cron-secret": "test-cron-secret" });
-    } finally {
-      await db.$executeRaw`ALTER TABLE "Shop" RENAME COLUMN "domainHidden" TO "domain"`;
-    }
-
-    expect(response.status).toBe(500);
-    expect(await response.text()).toBe("Could not run the photo copies.");
-    expect(logged(spies)).toEqual([
-      "Could not list the shops with photos to copy: PrismaClientKnownRequestError, code P2010",
-    ]);
-  });
-
   it("gives every shop with photos due a pass and says how many", async () => {
     vi.stubEnv("CRON_SECRET", "test-cron-secret");
     const admin = fakeFilesAdmin({ scopes: [] });
     shopify.admin.mockResolvedValue({ admin, session: {} });
+    await session(SHOP_DOMAIN);
     await photo(await review(), 1);
 
     const response = await post({ "x-cron-secret": "test-cron-secret" });

@@ -2,9 +2,9 @@ import { json, type ActionFunctionArgs } from "@remix-run/node";
 import { runAllPhotoCopies } from "../services/photo-copy-runner.server";
 import { verifyCronSecret } from "../utils/cron-auth.server";
 
-/** Gives every pass a minute. Render's cron calls every 10 minutes, so this
- *  only has to catch what the in-process loops missed, without tying up the
- *  request for long. */
+/** The whole run gets a minute, shared by every shop's passes. Render's cron
+ *  calls every 10 minutes, so this only has to catch what the in-process loops
+ *  missed, without tying up the request for long. */
 const RUN_FOR_MS = 60 * 1000;
 
 /**

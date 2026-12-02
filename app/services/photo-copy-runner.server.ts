@@ -27,6 +27,8 @@ export type AdminForShop = (domain: string) => Promise<AdminClient | null>;
 
 export type RunnerDeps = {
   adminFor?: AdminForShop;
+  /** The cron's list of shops to visit. For tests: the default is the query. */
+  listShops?: (now: Date) => Promise<Shop[]>;
   /** For tests. */
   now?: () => Date;
   /** For tests. */
@@ -89,6 +91,7 @@ export const unrefSleep = (ms: number) => delay(ms, undefined, { ref: false });
 function resolve(deps: RunnerDeps) {
   return {
     adminFor: deps.adminFor ?? offlineAdmin,
+    listShops: deps.listShops ?? shopsWithPhotosToCopy,
     now: deps.now ?? (() => new Date()),
     sleep: deps.sleep ?? unrefSleep,
   };
@@ -200,13 +203,25 @@ export async function runPhotoCopies(
  * has the same rules as adopt in photo-copy.server.ts: change both together.
  * Both halves walk an index of the queue, so the cost follows what is
  * waiting, not how many photos are already done.
+ *
+ * Either way, only shops whose offline session holds write_files: a shop that
+ * never allowed Files would otherwise be visited every 10 minutes for good,
+ * and nothing could be copied or adopted for it anyway. The scopes_update
+ * webhook and the import page's polls start a shop once it allows them.
  */
 async function shopsWithPhotosToCopy(now: Date): Promise<Shop[]> {
   const since = new Date(now.getTime() - ADOPTION_WINDOW);
   return db.$queryRaw<Shop[]>`
     SELECT s."id", s."domain"
     FROM "Shop" s
-    WHERE s."id" IN (
+    WHERE EXISTS (
+        SELECT 1
+        FROM "Session" se
+        WHERE se."shop" = s."domain"
+          AND se."isOnline" = false
+          AND 'write_files' = ANY(string_to_array(replace(se."scope", ' ', ''), ','))
+      )
+      AND (s."id" IN (
         SELECT r."shopId"
         FROM "Review" r
         WHERE r."id" = ANY(ARRAY(
@@ -234,7 +249,7 @@ async function shopsWithPhotosToCopy(now: Date): Promise<Shop[]> {
                 WHERE other."reviewId" = p."reviewId" AND other."sourceUrl" = p."url"
               )
           ))
-      )
+      ))
     ORDER BY s."domain"`;
 }
 
@@ -247,7 +262,7 @@ export async function runAllPhotoCopies(
   const resolved = resolve(deps);
   let shops: Shop[];
   try {
-    shops = await shopsWithPhotosToCopy(resolved.now());
+    shops = await resolved.listShops(resolved.now());
   } catch (error) {
     console.error(`Could not list the shops with photos to copy: ${describeFailure(error)}`);
     throw new Error("Could not list the shops with photos to copy.");
