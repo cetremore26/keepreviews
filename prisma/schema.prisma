@@ -278,6 +278,8 @@ model ReviewPhoto {
 
   @@unique([reviewId, sourceUrl])
   @@index([copyStatus, nextAttemptAt])
+  // The copy queue, oldest first.
+  @@index([copyStatus, createdAt, id])
 }
 
 // One row per "please review your purchase" email we intend to send.
