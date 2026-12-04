@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { cleanText } from "../utils/text.server";
 
 /**
  * Everything about *reading* a review CSV that another app produced: which
@@ -196,10 +197,10 @@ export { parsePhotoUrls } from "../utils/photo-url.server";
  * line the customer wrote as their headline. Prepending keeps it.
  */
 export function composeBody(title: string, body: string, maxLength: number): string {
-  const trimmedTitle = title.trim();
-  const trimmedBody = body.trim();
+  const trimmedTitle = cleanText(title).trim();
+  const trimmedBody = cleanText(body).trim();
   const combined = trimmedTitle ? `${trimmedTitle}\n\n${trimmedBody}` : trimmedBody;
-  return combined.slice(0, maxLength);
+  return cleanText(combined, maxLength);
 }
 
 /** Dates as the exports write them. new Date() covers ISO-8601 and Loox's

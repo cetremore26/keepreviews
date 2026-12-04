@@ -4,6 +4,7 @@ import type { ImportMarketplace } from "@prisma/client";
 import db from "../db.server";
 import { getPlan, type PlanId } from "../config/plans.server";
 import { MAX_BODY_LENGTH, MAX_NAME_LENGTH } from "./reviews.server";
+import { cleanText } from "../utils/text.server";
 import { logAudit } from "../utils/audit-log.server";
 import { normalizeProductId, toProductGid } from "../utils/product-id.server";
 import { MAX_PHOTOS_PER_REVIEW, photoIdentity, takeNewPhotoUrls } from "../utils/photo-url.server";
@@ -496,7 +497,7 @@ export async function importReviewsFromCsv(params: {
     // An empty author becomes Anonymous rather than a rejected row: the
     // merchant would rather keep the review than lose it over a blank name,
     // and it's what the app they're leaving does with the same file.
-    const authorName = (row.authorName || "Anonymous").slice(0, MAX_NAME_LENGTH);
+    const authorName = cleanText(row.authorName, MAX_NAME_LENGTH) || "Anonymous";
     const sourceCreatedAt = parseOptionalDate(row.reviewDate);
 
     // The hash input stays the GID form it was computed from before
@@ -531,12 +532,12 @@ export async function importReviewsFromCsv(params: {
       rowNumber: row.rowNumber,
       dedupeKey,
       productId: product.id,
-      productTitle: product.title,
+      productTitle: product.title ? cleanText(product.title) : null,
       rating,
       authorName,
       body,
       sourceCreatedAt,
-      sourceReviewUrl: row.sourceReviewUrl || null,
+      sourceReviewUrl: cleanText(row.sourceReviewUrl) || null,
       photoUrls,
     };
     preparedByKey.set(dedupeKey, preparedRow);
