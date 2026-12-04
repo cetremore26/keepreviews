@@ -11,6 +11,10 @@ name = "KeepReviews"
 #   request email (see prisma ReviewRequest model).
 # Learn more at https://shopify.dev/docs/apps/tools/cli/configuration#access_scopes
 scopes = "read_products,read_orders"
+# write_files, optional: asked for on the import page only when imported
+#   review photos are waiting, to copy them into the merchant's own Shopify
+#   Files. Never in `scopes` (or SCOPES), so installing never asks for it.
+optional_scopes = [ "write_files" ]
 
 [auth]
 redirect_urls = [
@@ -80,6 +84,10 @@ prefix = "apps"
 # 2026-12-08. Only review photos count: the widget's JS/CSS are served by
 # Shopify, and review data goes through the app proxy on the shop's own domain.
 # Must match SUPABASE_URL in production (see app/services/storage.server.ts).
+# Imported photos are shown from cdn.shopify.com once copied into the
+# merchant's Files: served by Shopify, so nothing to declare here. Photos
+# imported before copying existed keep loading from their original hosts
+# until they are copied.
 [network_access]
 allowed_sources = [ "https://tneopqkbocmdtbiqlvkc.supabase.co" ]
 

@@ -186,23 +186,9 @@ export function normalizeRating(raw: string): number | null {
   return Math.min(5, Math.max(1, Math.round(value)));
 }
 
-/**
- * Photo URLs. KeepReviews' template separates with "|", Loox with ",".
- * Split on "|" when present, otherwise on "," — Papaparse has already
- * handled quoting, so the only value this mis-splits is a URL that itself
- * contains a comma, and the http(s) filter drops those fragments rather
- * than storing half a URL.
- */
-export function parsePhotoUrls(raw: string, limit = 6): string[] {
-  if (!raw.trim()) return [];
-
-  const parts = raw.includes("|") ? raw.split("|") : raw.split(",");
-
-  return parts
-    .map((part) => part.trim())
-    .filter((part) => /^https?:\/\//i.test(part))
-    .slice(0, limit);
-}
+// Photo URL rules live in app/utils/photo-url.server.ts; re-exported so the
+// importer keeps one import path for everything about reading a CSV.
+export { parsePhotoUrls } from "../utils/photo-url.server";
 
 /**
  * Review has no title column and doesn't need one for two apps' sake —

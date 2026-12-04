@@ -232,14 +232,54 @@ model ReviewImportBatch {
   @@index([shopId, createdAt])
 }
 
+enum PhotoCopyStatus {
+  NONE // nothing to copy
+  PENDING // waiting to be sent to the merchant's Shopify Files
+  SUBMITTED // Shopify accepted it and is still processing
+  COPIED // lives in the merchant's Files
+  FAILED // gave up
+}
+
 model ReviewPhoto {
   id       String @id @default(cuid())
   reviewId String
   review   Review @relation(fields: [reviewId], references: [id], onDelete: Cascade)
 
+  // What the storefront shows. For a photo copied into the merchant's
+  // Shopify Files this is the Shopify CDN URL; until then it is the URL the
+  // CSV carried.
   url String
 
+  // The URL the CSV carried, exactly as imported. Never modified, so a
+  // re-import can tell it already has this photo. NULL for photos that
+  // didn't come from an import; Postgres allows repeated NULLs in the
+  // unique index below.
+  sourceUrl String?
+
+  // Where the copy into the merchant's Files stands. NONE means there is
+  // nothing to copy (storefront uploads). Only COPIED counts as safe.
+  copyStatus    PhotoCopyStatus @default(NONE)
+  shopifyFileId String?
+  attempts      Int             @default(0)
+  submittedAt   DateTime?
+  nextAttemptAt DateTime?
+  lastError     String?
+
+  // Set when the shop leaves PRO while this photo is COPIED, so it stays on
+  // the storefront: the file is the merchant's own, and downgrading must
+  // never take it away.
+  keepVisible Boolean @default(false)
+  // Photos already served from their source URL before the copy feature
+  // existed. They stay visible after copying too, on every plan: a shop
+  // that was showing them must not lose them.
+  legacyVisible Boolean @default(false)
+
   createdAt DateTime @default(now())
+
+  @@unique([reviewId, sourceUrl])
+  @@index([copyStatus, nextAttemptAt])
+  // The copy queue, oldest first.
+  @@index([copyStatus, createdAt, id])
 }
 
 // One row per "please review your purchase" email we intend to send.
