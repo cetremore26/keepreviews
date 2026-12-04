@@ -1,8 +1,8 @@
 import { Prisma, type StorageDeletionKind } from "@prisma/client";
 import db from "../db.server";
+import { describeFailure } from "../utils/safe-log.server";
 import {
   type AdminForShop,
-  describeFailure,
   offlineAdmin,
 } from "./photo-copy-runner.server";
 import {

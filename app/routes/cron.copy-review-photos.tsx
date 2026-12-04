@@ -1,5 +1,6 @@
 import { json, type ActionFunctionArgs } from "@remix-run/node";
-import { describeFailure, runAllPhotoCopies } from "../services/photo-copy-runner.server";
+import { runAllPhotoCopies } from "../services/photo-copy-runner.server";
+import { describeFailure } from "../utils/safe-log.server";
 import { verifyCronSecret } from "../utils/cron-auth.server";
 
 /** The whole run gets a minute, shared by every shop's passes. Render's cron

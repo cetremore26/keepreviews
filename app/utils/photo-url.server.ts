@@ -65,6 +65,7 @@ export function parsePhotoUrls(raw: string, limit = MAX_PHOTOS_PER_REVIEW): stri
 
   // A cell can mix both separators ("u1, u2 | u3"), so with a pipe each piece
   // is still split on a comma that starts another URL.
+  // A literal ", http" inside a URL is split here too; accepted.
   const parts = raw.includes("|")
     ? raw.split("|").flatMap((piece) => piece.split(COMMA_BEFORE_URL))
     : raw.split(COMMA_BEFORE_URL);

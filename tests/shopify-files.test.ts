@@ -525,7 +525,7 @@ describe("deleteFiles", () => {
       return ids;
     }
 
-    it("deletes the deletable one, then reports the blocked one", async () => {
+    it("still surfaces the blocked file's error and leaves that file in place", async () => {
       const admin = fakeFilesAdmin();
       const ids = await blockedMissingDeletable(admin);
 

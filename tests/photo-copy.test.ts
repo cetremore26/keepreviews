@@ -10,7 +10,7 @@ import {
 } from "../app/services/photo-copy.server";
 import { listAllReviewsForExport } from "../app/services/reviews.server";
 import { FilesError } from "../app/services/shopify-files.server";
-import { SHOP_DOMAIN, fakeFilesAdmin, resetDatabase } from "./helpers";
+import { SHOP_DOMAIN, fakeFilesAdmin, leaveHonestStatistics, resetDatabase } from "./helpers";
 
 const SECOND = 1000;
 const MINUTE = 60 * SECOND;
@@ -131,8 +131,9 @@ afterAll(async () => {
   // next.
   await db.$executeRaw`REINDEX TABLE "Review"`;
   await db.$executeRaw`REINDEX TABLE "ReviewPhoto"`;
-  await db.$executeRaw`ANALYZE "Review"`;
-  await db.$executeRaw`ANALYZE "ReviewPhoto"`;
+  // Then a few rows of mixed copyStatus are analysed and deleted, so the
+  // statistics do not say "one status only".
+  await leaveHonestStatistics();
   await db.$disconnect();
 });
 

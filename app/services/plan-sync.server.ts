@@ -1,7 +1,6 @@
 import type { Shop } from "@prisma/client";
-import { syncShopPlanFromShopify } from "./billing.server";
-import type { Billing } from "./billing.server";
-import { describeFailure } from "./photo-copy-runner.server";
+import { syncShopPlanFromShopify, type Billing } from "./billing.server";
+import { describeFailure } from "../utils/safe-log.server";
 
 /**
  * Syncs the plan with Shopify's Billing API, but never lets a failure stop the
