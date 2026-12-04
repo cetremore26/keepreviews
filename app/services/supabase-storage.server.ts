@@ -10,6 +10,9 @@
 
 const MAX_REMOVE_PATHS = 1000;
 const DEFAULT_LIST_LIMIT = 1000;
+/** How long a call may take, answer included. A call that hangs would hold
+ *  the deletion's lease, and the cron's request, for as long as it hangs. */
+const CALL_TIMEOUT = 30_000;
 
 /** Storage is not configured, unreachable, or answered 429 or 5xx. The caller
  *  should keep its work and try again later. */
@@ -52,6 +55,8 @@ async function call(
   const cfg = config();
   if (!cfg) throw new StorageUnavailableError("Storage is not configured.");
 
+  // Cuts the answer's body short too, not only the wait for its headers.
+  const signal = AbortSignal.timeout(CALL_TIMEOUT);
   let response: Response;
   try {
     response = await fetch(`${cfg.supabaseUrl}${path(cfg)}`, {
@@ -61,8 +66,10 @@ async function call(
         "Content-Type": "application/json",
       },
       body: JSON.stringify(body),
+      signal,
     });
   } catch {
+    // Unreachable or out of time: either way, worth another try later.
     throw new StorageUnavailableError("Storage could not be reached.");
   }
 
@@ -81,6 +88,9 @@ async function call(
   try {
     data = await response.json();
   } catch {
+    if (signal.aborted) {
+      throw new StorageUnavailableError("Storage did not answer in time.");
+    }
     throw new Error("Storage returned an unreadable answer.");
   }
   if (!Array.isArray(data)) {
@@ -104,6 +114,7 @@ function isUnsafe(path: string): boolean {
 type StoredObject = {
   name?: unknown;
   id?: unknown;
+  created_at?: unknown;
   metadata?: { size?: unknown } | null;
 };
 
@@ -112,13 +123,24 @@ function sizeOf(object: StoredObject): number {
   return typeof size === "number" && Number.isFinite(size) ? size : 0;
 }
 
+/** When Storage says the object was created; null if it does not say. */
+function createdAtOf(object: StoredObject): Date | null {
+  if (typeof object.created_at !== "string") return null;
+  const date = new Date(object.created_at);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+export type ListedObject = { path: string; size: number; createdAt: Date | null };
+
 /** One page of the files directly under `prefix` (a folder, ending in "/"),
- *  as full paths with their sizes. Folders are skipped. The caller deletes
- *  what it got and lists again until the page comes back empty. */
+ *  as full paths with their sizes and when each was created, by name or the
+ *  oldest first. Folders are skipped. The caller deletes what it got and
+ *  lists again until the page comes back empty. */
 export async function listObjects(
   prefix: string,
   limit: number = DEFAULT_LIST_LIMIT,
-): Promise<{ path: string; size: number }[]> {
+  { sortBy = "name" }: { sortBy?: "name" | "created_at" } = {},
+): Promise<ListedObject[]> {
   if (!prefix.endsWith("/") || isUnsafe(prefix)) {
     throw new Error("Invalid storage prefix.");
   }
@@ -130,15 +152,19 @@ export async function listObjects(
       prefix,
       limit,
       offset: 0,
-      sortBy: { column: "name", order: "asc" },
+      sortBy: { column: sortBy, order: "asc" },
     },
   );
 
-  const files: { path: string; size: number }[] = [];
+  const files: ListedObject[] = [];
   for (const item of data as StoredObject[]) {
     // Folders come back without an id.
     if (!item || item.id == null || typeof item.name !== "string") continue;
-    files.push({ path: `${prefix}${item.name}`, size: sizeOf(item) });
+    files.push({
+      path: `${prefix}${item.name}`,
+      size: sizeOf(item),
+      createdAt: createdAtOf(item),
+    });
   }
   return files;
 }

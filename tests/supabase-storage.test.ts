@@ -7,6 +7,7 @@ import {
 } from "../app/services/supabase-storage.server";
 
 const BASE = "https://proj.example.com";
+const realTimeout = AbortSignal.timeout.bind(AbortSignal);
 const PUBLIC = `${BASE}/storage/v1/object/public/review-photos`;
 const SHOP = "shop-a.myshopify.com";
 
@@ -103,8 +104,8 @@ describe("listObjects", () => {
     );
     const result = await listObjects(`${SHOP}/`, 500);
     expect(result).toEqual([
-      { path: `${SHOP}/a.jpg`, size: 100 },
-      { path: `${SHOP}/b.png`, size: 250 },
+      { path: `${SHOP}/a.jpg`, size: 100, createdAt: null },
+      { path: `${SHOP}/b.png`, size: 250, createdAt: null },
     ]);
     expect(calls).toHaveLength(1);
     expect(calls[0].url).toBe(`${BASE}/storage/v1/object/list/review-photos`);
@@ -126,8 +127,34 @@ describe("listObjects", () => {
       ]),
     );
     const result = await listObjects(`${SHOP}/`);
-    expect(result).toEqual([{ path: `${SHOP}/c.webp`, size: 0 }]);
+    expect(result).toEqual([{ path: `${SHOP}/c.webp`, size: 0, createdAt: null }]);
     expect(JSON.parse(calls[0].init.body as string).limit).toBe(1000);
+  });
+
+  it("can list the oldest first, with when each file was created", async () => {
+    mockFetch(() =>
+      json([
+        { name: "a.jpg", id: "1", created_at: "2026-12-01T10:00:00.123Z" },
+        { name: "b.jpg", id: "2", created_at: "not a date" },
+        { name: "c.jpg", id: "3", created_at: null },
+        { name: "d.jpg", id: "4" },
+      ]),
+    );
+    const result = await listObjects(`${SHOP}/`, 10, { sortBy: "created_at" });
+    expect(result).toEqual([
+      {
+        path: `${SHOP}/a.jpg`,
+        size: 0,
+        createdAt: new Date("2026-12-01T10:00:00.123Z"),
+      },
+      { path: `${SHOP}/b.jpg`, size: 0, createdAt: null },
+      { path: `${SHOP}/c.jpg`, size: 0, createdAt: null },
+      { path: `${SHOP}/d.jpg`, size: 0, createdAt: null },
+    ]);
+    expect(JSON.parse(calls[0].init.body as string).sortBy).toEqual({
+      column: "created_at",
+      order: "asc",
+    });
   });
 
   it("uses the configured bucket", async () => {
@@ -287,6 +314,55 @@ describe("failures", () => {
         expect(cancelled).toBe(true);
       },
     );
+
+    it("gives every call 30 seconds", async () => {
+      const signals: AbortSignal[] = [];
+      const timeout = vi.spyOn(AbortSignal, "timeout");
+      mockFetch(({ init }) => {
+        signals.push(init.signal as AbortSignal);
+        return json([]);
+      });
+      await run();
+      expect(timeout).toHaveBeenCalledWith(30_000);
+      expect(signals).toHaveLength(1);
+      expect(signals[0]).toBe(timeout.mock.results[0].value);
+    });
+
+    it("is unavailable when the answer does not come in time", async () => {
+      // A shorter timeout of the same kind, so the test does not wait 30 s.
+      vi.spyOn(AbortSignal, "timeout").mockImplementation(() => realTimeout(20));
+      mockFetch(
+        ({ init }) =>
+          // Without a signal this never settles, and the test times out.
+          new Promise<Response>((_, reject) => {
+            const signal = init.signal;
+            signal?.addEventListener("abort", () => reject(signal.reason));
+          }),
+      );
+      const error = (await run().catch((e: Error) => e)) as Error;
+      expect(error).toBeInstanceOf(StorageUnavailableError);
+      expect(error.message).not.toContain(host);
+      expect(error.message).not.toContain(SHOP);
+    }, 2000);
+
+    it("is unavailable when the body stops coming before it is complete", async () => {
+      vi.spyOn(AbortSignal, "timeout").mockImplementation(() => realTimeout(20));
+      mockFetch(({ init }) => {
+        const signal = init.signal;
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              // Half a list, and the rest never comes unless the call is cut.
+              controller.enqueue(new TextEncoder().encode("[{"));
+              signal?.addEventListener("abort", () => controller.error(signal.reason));
+            },
+          }),
+          { status: 200 },
+        );
+      });
+      const error = (await run().catch((e: Error) => e)) as Error;
+      expect(error).toBeInstanceOf(StorageUnavailableError);
+    }, 2000);
 
     it("throws a plain Error when the body is not a list", async () => {
       mockFetch(() => json({ message: `bad ${host}` }));

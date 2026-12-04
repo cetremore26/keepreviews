@@ -53,6 +53,14 @@ export async function redactCustomer(
   const wanted = email.trim();
   if (!wanted) return;
 
+  // A domain that is not a shop's queues nothing at all, neither paths nor
+  // file ids: a row would hand it to the processor as a folder name or a
+  // session to look up. The customer's rows still go as before.
+  const queueFiles = isShopDomain(shopDomain);
+  if (!queueFiles) {
+    console.error("A customer redaction named a domain that is not a shop's.");
+  }
+
   await db.$transaction(async (tx) => {
     const shop = await tx.shop.findUnique({
       where: { domain: shopDomain },
@@ -102,12 +110,12 @@ export async function redactCustomer(
       if (photo.shopifyFileId) fileIds.add(photo.shopifyFileId);
     }
 
-    if (paths.size > 0 && isShopDomain(shopDomain)) {
+    if (queueFiles && paths.size > 0) {
       await tx.storageDeletion.create({
         data: { kind: "SUPABASE_PATHS", shopDomain, paths: [...paths] },
       });
     }
-    if (fileIds.size > 0) {
+    if (queueFiles && fileIds.size > 0) {
       await tx.storageDeletion.create({
         data: { kind: "SHOPIFY_FILES", shopDomain, fileIds: [...fileIds] },
       });

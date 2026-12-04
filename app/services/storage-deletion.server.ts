@@ -75,6 +75,8 @@ type Claimed = {
   attempts: number;
   lastWarnedAt: Date | null;
   createdAt: Date;
+  /** Taking it was its 7-day warning, due and now written. */
+  warned: boolean;
 };
 
 type Outcome =
@@ -92,23 +94,33 @@ const timestamp = (date: Date) => Prisma.sql`${date}::timestamp(3)`;
 const later = (date: Date, ms: number) => new Date(date.getTime() + ms);
 
 /** Takes the deletion that has been due longest, and keeps other passes off it
- *  until `lease`. */
+ *  until `lease`. One that has gone on for 7 days gets its warning here, at
+ *  most once a day, in the same write: a deletion whose every pass dies before
+ *  it records an outcome would otherwise never be reported. */
 async function claim(now: Date, lease: Date): Promise<Claimed | null> {
-  // = ANY(ARRAY(...)) and not IN (...): the subquery then runs exactly once,
-  // whatever the plan, so LIMIT and SKIP LOCKED mean what they say.
+  // MATERIALIZED: the row is picked and locked exactly once, whatever the
+  // plan, so LIMIT and SKIP LOCKED mean what they say. `warn` is read from the
+  // row as locked, so two passes cannot both warn.
   const [row] = await db.$queryRaw<Claimed[]>`
-    UPDATE "StorageDeletion" SET "nextAttemptAt" = ${timestamp(lease)}
-    WHERE "id" = ANY(ARRAY(
-      SELECT d."id"
+    WITH due AS MATERIALIZED (
+      SELECT d."id",
+        (d."createdAt" < ${timestamp(later(now, -STUCK_AFTER))}
+          AND (d."lastWarnedAt" IS NULL
+            OR d."lastWarnedAt" <= ${timestamp(later(now, -WARN_EVERY))})) AS "warn"
       FROM "StorageDeletion" d
       WHERE d."doneAt" IS NULL
         AND d."nextAttemptAt" <= ${timestamp(now)}
       ORDER BY d."nextAttemptAt", d."id"
       LIMIT 1
       FOR UPDATE OF d SKIP LOCKED
-    ))
-    RETURNING "id", "kind"::text AS "kind", "shopDomain", "prefix", "paths", "fileIds",
-      "attempts", "lastWarnedAt", "createdAt"`;
+    )
+    UPDATE "StorageDeletion" s
+    SET "nextAttemptAt" = ${timestamp(lease)},
+      "lastWarnedAt" = CASE WHEN due."warn" THEN ${timestamp(now)} ELSE s."lastWarnedAt" END
+    FROM due
+    WHERE s."id" = due."id"
+    RETURNING s."id", s."kind"::text AS "kind", s."shopDomain", s."prefix", s."paths",
+      s."fileIds", s."attempts", s."lastWarnedAt", s."createdAt", due."warn" AS "warned"`;
   return row ?? null;
 }
 
@@ -138,8 +150,17 @@ async function releaseBytes(bytes: number, now: Date): Promise<void> {
     WHERE "id" = 'global'`;
 }
 
-/** Deletes the shop's folder a page at a time: what was deleted no longer
- *  lists, so the listing always starts at the beginning, until it is empty. */
+/** A file that was in the folder when the deletion was asked for. One created
+ *  later belongs to the shop as reinstalled, and so does one Storage gives no
+ *  date for: neither is ours to delete. */
+function isFromBefore(file: { createdAt: Date | null }, row: Claimed): boolean {
+  return file.createdAt !== null && file.createdAt <= row.createdAt;
+}
+
+/** Deletes the shop's folder a page at a time, the oldest files first: what
+ *  was deleted no longer lists, so the listing always starts at the
+ *  beginning. Done when it is empty, or holds only files from after the
+ *  deletion was asked for: a shop that reinstalled keeps its new photos. */
 async function deleteFolder(
   row: Claimed,
   now: () => Date,
@@ -149,7 +170,9 @@ async function deleteFolder(
     return { type: "impossible", reason: "not the shop's own folder" };
   }
   for (;;) {
-    const files = await listObjects(row.prefix, PAGE);
+    const listed = await listObjects(row.prefix, PAGE, { sortBy: "created_at" });
+    const files = listed.filter((file) => isFromBefore(file, row));
+    // Oldest first, so a page without an old file means none is left.
     if (files.length === 0) return { type: "done" };
 
     const { removed, bytes } = await removeObjects(
@@ -183,8 +206,9 @@ async function deletePaths(row: Claimed, now: () => Date): Promise<Outcome> {
   const folder = `${row.shopDomain}/`;
   const paths = row.paths.filter((path) => isInsideFolder(path, folder));
   const skipped = row.paths.length - paths.length;
-  if (skipped > 0) {
-    // A row should never hold one; deleting the rest is still right.
+  if (skipped > 0 && row.attempts === 0) {
+    // A row should never hold one; deleting the rest is still right. Once:
+    // every retry would only say it again.
     console.warn(
       `Storage deletion ${row.id} (${row.kind}) skipped ${skipped} paths outside the shop's folder.`,
     );
@@ -311,6 +335,9 @@ export async function processStorageDeletions(
       const lease = later(claimedAt, LEASE);
       const row = await claim(claimedAt, lease);
       if (!row) break;
+      if (row.warned) {
+        console.warn(`Storage deletion ${row.id} (${row.kind}) has not finished after 7 days.`);
+      }
 
       const stopAt = new Date(Math.min(deadline.getTime(), lease.getTime()));
       const outcome = await carryOut(row, resolved, stopAt);

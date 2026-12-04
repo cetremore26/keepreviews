@@ -37,13 +37,17 @@ type Fake = ReturnType<typeof fakeStorage>;
 
 /**
  * Supabase Storage behind `fetch`, holding files in memory. Lists the files
- * directly under a prefix by name, a page at a time, and deletes what exists,
+ * directly under a prefix by name, or by when they were created and then by
+ * name when asked, a page at a time, and deletes what exists,
  * answering with what it deleted. The Nth list or delete call (1-based) can be
  * made to fail with a 503, and `onList` runs inside every list call before it
  * answers.
  */
 function fakeStorage() {
   const files = new Map<string, number>();
+  /** When each file was created; a day before T0 unless a test says. */
+  const created = new Map<string, Date>();
+  const createdAt = (path: string) => created.get(path) ?? at(-DAY);
   const control = {
     failList: new Set<number>(),
     failRemove: new Set<number>(),
@@ -64,15 +68,23 @@ function fakeStorage() {
         await control.onList?.(call);
         if (control.failList.has(call))
           return new Response("down", { status: 503 });
+        const byCreation = body.sortBy?.column === "created_at";
         const page = [...files.keys()]
           .filter((path) => path.startsWith(body.prefix))
           .map((path) => path.slice(body.prefix.length))
           .filter((name) => !name.includes("/"))
           .sort()
+          .sort((a, b) =>
+            byCreation
+              ? createdAt(`${body.prefix}${a}`).getTime() -
+                createdAt(`${body.prefix}${b}`).getTime()
+              : 0,
+          )
           .slice(body.offset, body.offset + body.limit)
           .map((name, i) => ({
             name,
             id: `object-${i}`,
+            created_at: createdAt(`${body.prefix}${name}`).toISOString(),
             metadata: { size: files.get(`${body.prefix}${name}`) },
           }));
         return Response.json(page);
@@ -90,6 +102,7 @@ function fakeStorage() {
           const size = files.get(path);
           if (size === undefined) return [];
           files.delete(path);
+          created.delete(path);
           return [{ name: path, metadata: { size } }];
         });
         return Response.json(removed);
@@ -100,13 +113,17 @@ function fakeStorage() {
 
   return {
     files,
+    created,
     control,
     listed,
     removeBatches,
-    /** Puts `count` files of `size` bytes in the shop's folder. */
-    fill(domain: string, count: number, size = 10) {
+    /** Puts `count` files of `size` bytes in the shop's folder, named
+     *  `{name}-00000.jpg` on, created at `when` (by default a day before T0). */
+    fill(domain: string, count: number, size = 10, when?: Date, name = "photo") {
       for (let i = 0; i < count; i++) {
-        files.set(`${domain}/photo-${String(i).padStart(5, "0")}.jpg`, size);
+        const path = `${domain}/${name}-${String(i).padStart(5, "0")}.jpg`;
+        files.set(path, size);
+        if (when) created.set(path, when);
       }
     },
     countIn(domain: string) {
@@ -219,6 +236,30 @@ describe("a shop's folder", () => {
     const done = await row(id);
     expect(done.doneAt).toEqual(T0);
     expect(done.attempts).toBe(0);
+  });
+
+  it("never deletes a file uploaded after the deletion was asked for, and is done when only those are left", async () => {
+    // The shop reinstalled while its folder's deletion was still pending, and
+    // its new photos land in the same folder. By name the new ones come
+    // first; by creation the old ones do, and a page has both.
+    const asked = at(-HOUR);
+    storage.fill(SHOP, 1500, 10, at(-2 * DAY), "photo");
+    storage.fill(SHOP, 1, 10, asked, "edge");
+    storage.fill(SHOP, 1200, 10, at(-HOUR + SECOND), "new");
+    const id = await deletion({ createdAt: asked });
+
+    expect(await run()).toEqual({ done: 1, waiting: 0 });
+
+    const left = [...storage.files.keys()];
+    expect(left).toHaveLength(1200);
+    expect(left.every((path) => path.startsWith(`${SHOP}/new-`))).toBe(true);
+    // Every old file went, the one created at the very moment included, and
+    // no delete ever named a new one.
+    expect(storage.removeBatches.map((batch) => batch.length)).toEqual([1000, 501]);
+    expect(storage.removeBatches.flat().some((path) => path.includes("/new-"))).toBe(false);
+    // Two pages to delete, and one with only new files, which ends it.
+    expect(storage.listed).toHaveLength(3);
+    expect((await row(id)).doneAt).toEqual(T0);
   });
 
   it("keeps what is left after a failure, waits a minute, and finishes on the next pass", async () => {
@@ -399,6 +440,26 @@ describe("a list of paths", () => {
     expect(logged()).toEqual([
       `Storage deletion ${id} (SUPABASE_PATHS) skipped 6 paths outside the shop's folder.`,
     ]);
+  });
+
+  it("warns about paths outside the folder only on the first attempt", async () => {
+    storage.fill(SHOP, 1);
+    storage.control.failRemove.add(1);
+    const id = await deletion({
+      kind: "SUPABASE_PATHS",
+      prefix: null,
+      paths: [`${SHOP}/photo-00000.jpg`, `${OTHER}/photo-00000.jpg`],
+    });
+
+    expect(await run()).toEqual({ done: 0, waiting: 1 });
+    clock = at(MINUTE);
+    expect(await run()).toEqual({ done: 1, waiting: 0 });
+
+    expect(logged()).toEqual([
+      `Storage deletion ${id} (SUPABASE_PATHS) skipped 1 paths outside the shop's folder.`,
+      `Storage deletion ${id} (SUPABASE_PATHS) failed: StorageUnavailableError`,
+    ]);
+    expect(storage.countIn(SHOP)).toBe(0);
   });
 
   it("retries after a failure", async () => {
@@ -720,6 +781,58 @@ describe("a deletion stuck for 7 days", () => {
       `Storage deletion ${id} ${STUCK}`,
     ]);
     expect((await row(id)).lastWarnedAt).toEqual(at(DAY));
+  });
+});
+
+describe("a deletion whose every pass dies before it ends", () => {
+  const STUCK = `(SUPABASE_PREFIX) has not finished after 7 days.`;
+  const warnings = () => logged().filter((line) => line.endsWith(STUCK));
+
+  it("is still logged when it is taken, at most once a day", async () => {
+    storage.fill(SHOP, 1);
+    const id = await deletion({ createdAt: at(-8 * DAY) });
+    // Each pass hangs in the listing until the test lets it go, standing in
+    // for one that the process dies in, so no outcome is ever recorded.
+    const seen: { warnings: number; lastWarnedAt: Date | null }[] = [];
+    let release!: () => void;
+    const hung = new Promise<void>((done) => (release = done));
+    storage.control.onList = async () => {
+      seen.push({
+        warnings: warnings().length,
+        lastWarnedAt: (await row(id)).lastWarnedAt,
+      });
+      await hung;
+    };
+    for (let call = 1; call <= 10; call++) storage.control.failList.add(call);
+
+    // The first pass takes it and hangs.
+    const first = run();
+    await vi.waitFor(() => expect(seen).toHaveLength(1));
+    // Its lease runs out: a second pass takes it, within the day.
+    clock = at(11 * MINUTE);
+    const second = run();
+    await vi.waitFor(() => expect(seen).toHaveLength(2));
+    // A day after the first warning, a third.
+    clock = at(DAY);
+    await db.storageDeletion.update({ where: { id }, data: { nextAttemptAt: clock } });
+    const third = run();
+    await vi.waitFor(() => expect(seen).toHaveLength(3));
+
+    expect(seen).toEqual([
+      { warnings: 1, lastWarnedAt: T0 },
+      { warnings: 1, lastWarnedAt: T0 },
+      { warnings: 2, lastWarnedAt: at(DAY) },
+    ]);
+    expect(warnings()).toEqual([
+      `Storage deletion ${id} ${STUCK}`,
+      `Storage deletion ${id} ${STUCK}`,
+    ]);
+
+    // Let them end: the third holds the lease and records its failure, the
+    // others' leases are gone. None of them warns again.
+    release();
+    await Promise.all([first, second, third]);
+    expect(warnings()).toHaveLength(2);
   });
 });
 

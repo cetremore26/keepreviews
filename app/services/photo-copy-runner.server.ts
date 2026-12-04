@@ -293,18 +293,24 @@ export function startPhotoCopies(domain: string, deps: RunnerDeps = {}): void {
     }
     const { now } = resolve(deps);
     const loop: Loop = { done: Promise.resolve(), again: false };
-    loop.done = (async () => {
-      let deadline = new Date(0);
-      do {
-        loop.again = false;
-        // The first run, or one asked for after the loop's time was spent.
-        if (now() >= deadline) deadline = new Date(now().getTime() + LOOP_LIMIT);
-        await runPhotoCopies(domain, deadline, deps);
-      } while (loop.again);
-    })()
-      .catch((error) => logFailure(domain, error))
-      .finally(() => running.delete(domain));
+    // In the map before the loop starts, so that its end always finds it.
     running.set(domain, loop);
+    loop.done = (async () => {
+      try {
+        let deadline = new Date(0);
+        do {
+          loop.again = false;
+          // The first run, or one asked for after the loop's time was spent.
+          if (now() >= deadline) deadline = new Date(now().getTime() + LOOP_LIMIT);
+          await runPhotoCopies(domain, deadline, deps);
+        } while (loop.again);
+      } finally {
+        // In the same step as the last look at `again`: a start that comes
+        // after it finds no loop and runs a new one, instead of asking this
+        // one for a run it would never make.
+        if (running.get(domain) === loop) running.delete(domain);
+      }
+    })().catch((error) => logFailure(domain, error));
   } catch (error) {
     logFailure(domain, error);
   }

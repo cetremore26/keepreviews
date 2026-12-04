@@ -370,6 +370,33 @@ describe("startPhotoCopies", () => {
     expect(admin.calls.scopes).toBe(2);
   });
 
+  it("a start at any moment after the last pass's work runs once more", async () => {
+    // The loop's only pass finds no session, and a start comes a given number
+    // of microtasks later: while the loop is ending, or once it is over. Either
+    // way that start must lead to one more pass, never be lost in between.
+    for (let ticks = 0; ticks <= 60; ticks++) {
+      let calls = 0;
+      let started!: Promise<void>;
+      const adminFor = async () => {
+        calls += 1;
+        if (calls === 1) {
+          started = (async () => {
+            for (let i = 0; i < ticks; i++) await Promise.resolve();
+            startPhotoCopies(SHOP_DOMAIN, { adminFor });
+          })();
+        }
+        return null;
+      };
+
+      startPhotoCopies(SHOP_DOMAIN, { adminFor });
+      await whenPhotoCopiesIdle();
+      await started;
+      await whenPhotoCopiesIdle();
+
+      expect(calls, `a start ${ticks} microtasks after the pass`).toBe(2);
+    }
+  });
+
   it("runs once more with a fresh deadline when its own is spent", async () => {
     const admin = fakeFilesAdmin({ scopes: [] });
     const time = fakeTime();

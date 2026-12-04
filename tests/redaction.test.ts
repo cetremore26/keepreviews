@@ -428,6 +428,45 @@ describe("redactCustomer", () => {
     expect(await db.reviewPhoto.count()).toBe(1);
   });
 
+  it("queues nothing for a domain that is not a shop's, and still erases the customer", async () => {
+    const bad = "shop-a.example.com";
+    const shop = await makeShop(bad);
+    const review = await makeReview(shop.id, EMAIL, [
+      { url: publicUrl(`${bad}/a.jpg`) },
+      {
+        url: "https://cdn.shopify.com/s/files/1/x.jpg",
+        sourceUrl: publicUrl(`${bad}/b.jpg`),
+        copyStatus: "COPIED",
+        shopifyFileId: "gid://shopify/MediaImage/1",
+      },
+    ]);
+    await db.reviewRequest.create({
+      data: {
+        shopId: shop.id,
+        orderId: "gid://shopify/Order/1",
+        customerEmail: EMAIL,
+        productId: "gid://shopify/Product/9392803971322",
+        token: "token-bad-domain",
+        sendAt: new Date("2026-12-10T10:00:00.000Z"),
+      },
+    });
+    const spies = (["log", "info", "warn", "error"] as const).map((name) =>
+      vi.spyOn(console, name).mockImplementation(() => {}),
+    );
+
+    await redactCustomer(bad, EMAIL);
+
+    expect(await queued()).toHaveLength(0);
+    expect(await db.reviewPhoto.count()).toBe(0);
+    expect(await db.reviewRequest.count()).toBe(0);
+    expect(
+      await db.review.findUniqueOrThrow({ where: { id: review.id } }),
+    ).toMatchObject({ authorName: "Deleted user", authorEmail: null });
+    expect(spies.flatMap((spy) => spy.mock.calls)).toEqual([
+      ["A customer redaction named a domain that is not a shop's."],
+    ]);
+  });
+
   it("adds nothing the second time", async () => {
     const shop = await makeShop();
     await makeReview(shop.id, EMAIL, [
