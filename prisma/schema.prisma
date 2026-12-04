@@ -376,8 +376,8 @@ enum StorageDeletionKind {
 // written by the webhook and carried out by the delete-stored-photos cron
 // until nothing is left. Paths are relative to the review-photos bucket and
 // always inside the shop's own folder; no URLs and no customer data. A row is
-// removed while unfinished: doneAt says it finished, and the processor deletes
-// the row 30 days later. See storage-deletion.server.ts.
+// never removed while unfinished: doneAt says it finished, and the processor
+// deletes it 30 days later. See storage-deletion.server.ts.
 model StorageDeletion {
   id            String              @id @default(cuid())
   kind          StorageDeletionKind
