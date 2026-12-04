@@ -14,11 +14,15 @@ import {
 import type { PhotoStatus } from "../services/photo-status.server";
 import {
   askForFilesAccess,
+  cardShown,
   failedLine,
+  markStale,
   nextPollDelay,
   nextPollIn,
   progressChanged,
   shouldStartPoll,
+  staleAfter,
+  type Staleness,
 } from "../utils/photo-card";
 
 const PROGRESS_URL = "/app/reviews/import/photos";
@@ -28,17 +32,20 @@ const RETRY_ERROR = "Couldn't retry the photos. Please try again in a moment.";
 // Plain fetch rather than a Remix fetcher: a fetcher whose request fails
 // takes the whole page to the error boundary, and a poll that fails should
 // only be tried again. App Bridge adds the session token, as it does for the
-// template download.
-async function fetchStatus(failures = false): Promise<PhotoStatus> {
-  const response = await fetch(failures ? `${PROGRESS_URL}?failures=1` : PROGRESS_URL);
+// template download. `signal` ends the request when the card goes away.
+async function fetchStatus(failures: boolean, signal?: AbortSignal): Promise<PhotoStatus> {
+  const response = await fetch(failures ? `${PROGRESS_URL}?failures=1` : PROGRESS_URL, {
+    signal,
+  });
   if (!response.ok) throw new Error(`Photo progress request failed (HTTP ${response.status})`);
   return response.json();
 }
 
-async function postIntent(intent: "retry" | "start"): Promise<void> {
+async function postIntent(intent: "retry" | "start", signal?: AbortSignal): Promise<void> {
   const response = await fetch(PROGRESS_URL, {
     method: "POST",
     body: new URLSearchParams({ intent }),
+    signal,
   });
   if (!response.ok) throw new Error(`Photo ${intent} request failed (HTTP ${response.status})`);
 }
@@ -50,8 +57,12 @@ async function postIntent(intent: "retry" | "start"): Promise<void> {
  * state, such as "all saved" while photos wait. While photos are waiting and
  * the page is visible, it polls for the rest, one request at a time.
  * `imported` changes with every import, and the card then asks again at once.
+ *
+ * After an import, the permission request or a retry, what the card shows is
+ * old (see Staleness): it keeps asking until a newer answer arrives, and
+ * after an import that queued photos it shows no old "all saved" meanwhile.
  */
-export function PhotoSavingCard({ imported }: { imported?: unknown }) {
+export function PhotoSavingCard({ imported }: { imported?: { photosQueued: number } }) {
   const shopify = useAppBridge();
   const titleId = useId();
   const tableId = useId();
@@ -63,6 +74,9 @@ export function PhotoSavingCard({ imported }: { imported?: unknown }) {
   // Bumped after every answer, failed ones included, and whenever the card
   // should ask at once, to schedule the next request.
   const [round, setRound] = useState(0);
+  // Old until the first answer; kept in a ref too for the callbacks.
+  const [stale, setStaleState] = useState<Staleness>(() => markStale(null, 0));
+  const staleRef = useRef(stale);
 
   const current = useRef<PhotoStatus | null>(null);
   const delay = useRef<number | null>(null);
@@ -75,12 +89,37 @@ export function PhotoSavingCard({ imported }: { imported?: unknown }) {
    *  on show (a poll overtaken by "Try again") is not shown over it. */
   const sent = useRef(0);
   const shown = useRef(0);
+  /** Aborted when the card is unmounted: its requests end, and no toast
+   *  shows on the page the merchant went to. */
+  const life = useRef<AbortController | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    life.current = controller;
+    return () => controller.abort();
+  }, []);
+  const gone = () => life.current?.signal.aborted ?? false;
+  const toastError = (message: string) => {
+    if (!gone()) shopify.toast.show(message, { isError: true });
+  };
+
+  const setStale = useCallback((next: Staleness) => {
+    if (next === staleRef.current) return;
+    staleRef.current = next;
+    setStaleState(next);
+  }, []);
+
+  /** What is shown is old from here on: only an answer to a request sent
+   *  after this call is fresh. */
+  const markOld = useCallback(
+    (hideFinished = false) => setStale(markStale(staleRef.current, sent.current, hideFinished)),
+    [setStale],
+  );
 
   const request = useCallback(async (failures = false) => {
     const order = ++sent.current;
     inFlight.current += 1;
     try {
-      return { order, status: await fetchStatus(failures) };
+      return { order, status: await fetchStatus(failures, life.current?.signal) };
     } finally {
       inFlight.current -= 1;
     }
@@ -106,10 +145,11 @@ export function PhotoSavingCard({ imported }: { imported?: unknown }) {
         shown.current = answer.order;
         current.current = answer.status;
         setStatus(answer.status);
+        setStale(staleAfter(staleRef.current, answer.order));
       }
       setRound((value) => value + 1);
     },
-    [],
+    [setStale],
   );
 
   const askAtOnce = useCallback(() => {
@@ -119,8 +159,10 @@ export function PhotoSavingCard({ imported }: { imported?: unknown }) {
 
   // An import may have queued photos the card does not know of yet.
   useEffect(() => {
-    if (imported) askAtOnce();
-  }, [imported, askAtOnce]);
+    if (!imported) return;
+    markOld(imported.photosQueued > 0);
+    askAtOnce();
+  }, [imported, markOld, askAtOnce]);
 
   useEffect(() => {
     const update = () => {
@@ -136,7 +178,13 @@ export function PhotoSavingCard({ imported }: { imported?: unknown }) {
 
   const waiting = status ? status.progress.waiting : null;
   useEffect(() => {
-    const wait = nextPollIn({ waiting, visible, now: askNow.current, delay: delay.current });
+    const wait = nextPollIn({
+      waiting,
+      stale: stale !== null,
+      visible,
+      now: askNow.current,
+      delay: delay.current,
+    });
     if (wait === null) return;
     // There is only ever this one timer: every answer bumps the round, which
     // replaces it.
@@ -147,7 +195,7 @@ export function PhotoSavingCard({ imported }: { imported?: unknown }) {
       request().then(adopt, () => adopt(null));
     }, wait);
     return () => window.clearTimeout(timer);
-  }, [waiting, visible, round, request, adopt]);
+  }, [waiting, stale, visible, round, request, adopt]);
 
   const allow = async () => {
     setBusy("allow");
@@ -158,11 +206,12 @@ export function PhotoSavingCard({ imported }: { imported?: unknown }) {
       // included.
       await askForFilesAccess({
         request: () => shopify.scopes.request(["write_files"]),
-        start: () => postIntent("start"),
-        showError: (message) => shopify.toast.show(message, { isError: true }),
+        start: () => postIntent("start", life.current?.signal),
+        showError: toastError,
       });
     } finally {
       setBusy(null);
+      markOld();
       askAtOnce();
     }
   };
@@ -171,13 +220,15 @@ export function PhotoSavingCard({ imported }: { imported?: unknown }) {
     setBusy("retry");
     try {
       try {
-        await postIntent("retry");
+        await postIntent("retry", life.current?.signal);
       } catch {
-        shopify.toast.show(RETRY_ERROR, { isError: true });
+        toastError(RETRY_ERROR);
         return;
       }
       setFailures(null);
-      // The photos are queued again: a failed reload is only a failed poll.
+      // The photos are queued again: what is shown is old until the reload
+      // is, and a failed reload is only a failed poll, so the polls go on.
+      markOld();
       adopt(await request().catch(() => null));
     } finally {
       setBusy(null);
@@ -197,9 +248,7 @@ export function PhotoSavingCard({ imported }: { imported?: unknown }) {
     } catch {
       // Also schedules the poll that may have waited for this request.
       adopt(null);
-      shopify.toast.show("Couldn't load the reasons. Please retry in a moment.", {
-        isError: true,
-      });
+      toastError("Couldn't load the reasons. Please retry in a moment.");
     } finally {
       setBusy(null);
     }
@@ -207,7 +256,7 @@ export function PhotoSavingCard({ imported }: { imported?: unknown }) {
 
   if (!status) return null;
   const { card, progress } = status;
-  if (card.kind === "hidden") return null;
+  if (!cardShown(card.kind, stale)) return null;
 
   const percent = progress.total > 0 ? Math.floor((progress.saved / progress.total) * 100) : 0;
   // The problems title already says how many failed.

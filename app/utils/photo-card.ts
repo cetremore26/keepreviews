@@ -186,25 +186,56 @@ export function shouldStartPoll(inFlight: boolean): boolean {
 }
 
 /**
+ * Whether the status on show may be out of date: set on mount, after an
+ * import, after the merchant answers the permission request and after a
+ * retry, until an answer asked for after that is shown. `since` is the number
+ * of status requests sent before it, so request number `since + 1` is the
+ * first that can clear it. `hideFinished` after an import that queued photos:
+ * an old "all saved" would be false by then.
+ */
+export type Staleness = { since: number; hideFinished: boolean } | null;
+
+export function markStale(previous: Staleness, sent: number, hideFinished = false): Staleness {
+  return { since: sent, hideFinished: hideFinished || (previous?.hideFinished ?? false) };
+}
+
+/** What is left of `stale` once the answer to request number `order` is shown. */
+export function staleAfter(stale: Staleness, order: number): Staleness {
+  return stale && order > stale.since ? null : stale;
+}
+
+/** Whether the card shows at all with this status. Never an old "done" (or
+ *  nothing) after an import that queued photos: the card waits for fresh
+ *  data instead. */
+export function cardShown(kind: PhotoCard["kind"], stale: Staleness): boolean {
+  if (kind === "hidden") return false;
+  return !(kind === "done" && stale?.hideFinished);
+}
+
+/**
  * How long until the card asks for its status, or null for not at all. `now`
  * is set on mount and after an import, for an answer at once; otherwise it
- * polls at the pace `delay` keeps, and only while shouldPoll says so. A
- * hidden page asks for nothing until it is visible again.
+ * polls at the pace `delay` keeps, and only while shouldPoll says so. While
+ * the status on show is `stale`, its `waiting` says nothing, so it polls as
+ * if nothing were known: a failed request after an import is tried again.
+ * A hidden page asks for nothing until it is visible again.
  */
 export function nextPollIn({
   waiting,
+  stale,
   visible,
   now,
   delay,
 }: {
   waiting: number | null;
+  stale: boolean;
   visible: boolean;
   now: boolean;
   delay: number | null;
 }): number | null {
   if (!visible) return null;
   if (now) return 0;
-  if (!shouldPoll(waiting, visible)) return null;
+  if (!shouldPoll(stale ? null : waiting, visible)) return null;
   return delay ?? POLL_FIRST_MS;
 }
 

@@ -7,7 +7,10 @@ import {
   askForFilesAccess,
   failedLine,
   nextPollDelay,
+  cardShown,
+  markStale,
   nextPollIn,
+  staleAfter,
   photoCard,
   photoWarning,
   progressChanged,
@@ -359,23 +362,72 @@ describe("polling", () => {
 
   it("asks at once on mount and after an import, then at the polling pace", () => {
     const at = (data: Partial<Parameters<typeof nextPollIn>[0]>) =>
-      nextPollIn({ waiting: 3, visible: true, now: false, delay: 9000, ...data });
+      nextPollIn({ waiting: 3, stale: false, visible: true, now: false, delay: 9000, ...data });
 
     // On mount: nothing known yet, asked for now.
-    expect(at({ waiting: null, now: true, delay: null })).toBe(0);
+    expect(at({ waiting: null, stale: true, now: true, delay: null })).toBe(0);
     // After an import, even when nothing was waiting before it.
-    expect(at({ waiting: 0, now: true })).toBe(0);
+    expect(at({ waiting: 0, stale: true, now: true })).toBe(0);
     // A first status that failed is asked for again at the polling pace.
-    expect(at({ waiting: null, delay: 4000 })).toBe(4000);
-    expect(at({ waiting: null, delay: 6000 })).toBe(6000);
+    expect(at({ waiting: null, stale: true, delay: 4000 })).toBe(4000);
+    expect(at({ waiting: null, stale: true, delay: 6000 })).toBe(6000);
     // Waiting photos are polled at the pace so far, the first one at 4 s.
     expect(at({})).toBe(9000);
     expect(at({ delay: null })).toBe(POLL_FIRST_MS);
-    // Nothing waiting, nothing asked for: no more requests.
+    // A fresh answer that nothing is waiting: no more requests.
     expect(at({ waiting: 0 })).toBeNull();
     // A hidden page asks for nothing, not even what is due now.
     expect(at({ visible: false })).toBeNull();
     expect(at({ visible: false, now: true })).toBeNull();
+  });
+
+  it("keeps asking after an import whose first request failed", () => {
+    // The card showed "all saved" (nothing waiting) before 3 requests went
+    // out; then an import queued photos.
+    const stale = markStale(null, 3, true);
+    // The request sent at once fails: nothing new is shown, so the old
+    // "nothing waiting" must not stop the polls.
+    expect(nextPollIn({ waiting: 0, stale: stale !== null, visible: true, now: false, delay: 4000 })).toBe(4000);
+    // A later one also fails: it backs off, and goes on.
+    expect(nextPollIn({ waiting: 0, stale: stale !== null, visible: true, now: false, delay: 6000 })).toBe(6000);
+  });
+
+  it("keeps polling when the reload after a successful retry fails", () => {
+    // "Try again" queued the failed photos again after 7 requests; the card
+    // still shows the old "couldn't be saved", with nothing waiting.
+    const stale = markStale(null, 7);
+    expect(stale).not.toBeNull();
+    expect(nextPollIn({ waiting: 0, stale: true, visible: true, now: false, delay: 4000 })).toBe(4000);
+  });
+
+  it("stays old until an answer asked for after the change is shown", () => {
+    const stale = markStale(null, 3, true);
+    // Requests 1 to 3 went out before the import: their answers may predate it.
+    expect(staleAfter(stale, 2)).toBe(stale);
+    expect(staleAfter(stale, 3)).toBe(stale);
+    // Request 4 went out after it.
+    expect(staleAfter(stale, 4)).toBeNull();
+    expect(staleAfter(null, 1)).toBeNull();
+  });
+
+  it("keeps hiding a finished card when another change comes before a fresh answer", () => {
+    const afterImport = markStale(null, 3, true);
+    // The merchant then answers the permission request, after request 5.
+    expect(markStale(afterImport, 5)).toEqual({ since: 5, hideFinished: true });
+    expect(markStale(null, 5)).toEqual({ since: 5, hideFinished: false });
+  });
+
+  it("never shows an old finished card after an import queued photos", () => {
+    const afterImport = markStale(null, 3, true);
+    expect(cardShown("done", afterImport)).toBe(false);
+    expect(cardShown("hidden", afterImport)).toBe(false);
+    // An old card that already says photos are waiting is still true.
+    expect(cardShown("saving", afterImport)).toBe(true);
+    expect(cardShown("needs-permission", afterImport)).toBe(true);
+    // Old for any other reason, or fresh: shown as it is.
+    expect(cardShown("done", markStale(null, 3))).toBe(true);
+    expect(cardShown("done", null)).toBe(true);
+    expect(cardShown("hidden", null)).toBe(false);
   });
 
   it("starts at 4 s and backs off by half again up to 30 s while nothing changes", () => {
