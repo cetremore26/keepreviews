@@ -41,7 +41,7 @@ async function makeReview(
   photos: {
     url: string;
     sourceUrl?: string | null;
-    copyStatus?: "NONE" | "PENDING" | "COPIED" | "FAILED";
+    copyStatus?: "NONE" | "PENDING" | "SUBMITTED" | "COPIED" | "FAILED";
     shopifyFileId?: string | null;
   }[] = [],
 ) {
@@ -150,6 +150,20 @@ describe("redactShop", () => {
     expect(await db.review.count()).toBe(1);
   });
 
+  it("gives the transaction time for a shop with many rows", async () => {
+    await makeShop();
+    const target = db as any;
+    const real = target.$transaction;
+    let options: unknown;
+    target.$transaction = (fn: unknown, given?: unknown) => {
+      target.$transaction = real;
+      options = given;
+      return real.call(db, fn, given);
+    };
+    await redactShop(SHOP);
+    expect(options).toEqual({ timeout: 60_000, maxWait: 10_000 });
+  });
+
   it("does not keep the queued row if deleting the shop fails", async () => {
     await makeShop();
     failInTransaction("shop", "deleteMany");
@@ -189,7 +203,6 @@ describe("redactCustomer", () => {
       {
         url: "https://elsewhere.example.com/q.jpg",
         copyStatus: "FAILED",
-        shopifyFileId: "gid://shopify/MediaImage/3",
       },
     ]);
     const bystander = await makeReview(shop.id, "other@example.com", [
@@ -245,6 +258,151 @@ describe("redactCustomer", () => {
       (await db.review.findUniqueOrThrow({ where: { id: otherShopReview.id } }))
         .authorEmail,
     ).toBe(EMAIL);
+  });
+
+  it("queues the file of a copy Shopify has not finished yet", async () => {
+    // The file already exists in the merchant's Files and becomes ready later;
+    // once the photo row is gone nothing else would ever point at it.
+    const shop = await makeShop();
+    await makeReview(shop.id, EMAIL, [
+      {
+        url: "https://elsewhere.example.com/s.jpg",
+        sourceUrl: "https://elsewhere.example.com/s.jpg",
+        copyStatus: "SUBMITTED",
+        shopifyFileId: "gid://shopify/MediaImage/7",
+      },
+      {
+        url: "https://elsewhere.example.com/p.jpg",
+        sourceUrl: "https://elsewhere.example.com/p.jpg",
+        copyStatus: "PENDING",
+      },
+    ]);
+
+    await redactCustomer(SHOP, EMAIL);
+
+    const rows = await queued();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      kind: "SHOPIFY_FILES",
+      shopDomain: SHOP,
+      fileIds: ["gid://shopify/MediaImage/7"],
+    });
+    expect(await db.reviewPhoto.count()).toBe(0);
+  });
+
+  it("matches the email whatever its case, and trimmed", async () => {
+    const shop = await makeShop();
+    const review = await makeReview(shop.id, "Buyer@Example.COM", [
+      { url: publicUrl(`${SHOP}/a.jpg`) },
+    ]);
+
+    await redactCustomer(SHOP, "  bUYER@example.com ");
+
+    expect(
+      await db.review.findUniqueOrThrow({ where: { id: review.id } }),
+    ).toMatchObject({ authorName: "Deleted user", authorEmail: null });
+    expect(await db.reviewPhoto.count()).toBe(0);
+    expect((await queued()).map((r) => r.kind)).toEqual(["SUPABASE_PATHS"]);
+  });
+
+  it("matches the email exactly: _ and % are plain characters", async () => {
+    const shop = await makeShop();
+    const similar = await Promise.all(
+      ["aXb@example.com", "a%b@example.com", "anyone@example.com"].map(
+        (email) =>
+          makeReview(shop.id, email, [
+            { url: publicUrl(`${SHOP}/${email}.jpg`) },
+          ]),
+      ),
+    );
+
+    await redactCustomer(SHOP, "a_b@example.com");
+    await redactCustomer(SHOP, "%@example.com");
+    await redactCustomer(SHOP, "A_B@EXAMPLE.COM");
+
+    for (const review of similar) {
+      expect(
+        (await db.review.findUniqueOrThrow({ where: { id: review.id } }))
+          .authorEmail,
+      ).toBe(review.authorEmail);
+    }
+    expect(await db.reviewPhoto.count()).toBe(3);
+    expect(await queued()).toHaveLength(0);
+
+    // The same characters still match themselves.
+    const exact = await makeReview(shop.id, "a_b@example.com");
+    await redactCustomer(SHOP, "A_B@example.com");
+    expect(
+      (await db.review.findUniqueOrThrow({ where: { id: exact.id } }))
+        .authorEmail,
+    ).toBeNull();
+  });
+
+  it("never matches another shop's review, whatever the case", async () => {
+    await makeShop();
+    const other = await makeShop(OTHER);
+    const theirs = await makeReview(other.id, "BUYER@example.com", [
+      { url: publicUrl(`${OTHER}/a.jpg`) },
+    ]);
+
+    await redactCustomer(SHOP, EMAIL);
+
+    expect(
+      (await db.review.findUniqueOrThrow({ where: { id: theirs.id } }))
+        .authorEmail,
+    ).toBe("BUYER@example.com");
+    expect(await db.reviewPhoto.count()).toBe(1);
+    expect(await queued()).toHaveLength(0);
+  });
+
+  it("deletes the customer's review requests in this shop, and no one else's", async () => {
+    const shop = await makeShop();
+    const other = await makeShop(OTHER);
+    let n = 0;
+    const request = (shopId: string, customerEmail: string) =>
+      db.reviewRequest.create({
+        data: {
+          shopId,
+          orderId: `gid://shopify/Order/${++n}`,
+          customerEmail,
+          productId: "gid://shopify/Product/9392803971322",
+          token: `token-${n}`,
+          sendAt: new Date("2026-12-10T10:00:00.000Z"),
+        },
+      });
+    await request(shop.id, "Buyer@Example.com");
+    await request(shop.id, EMAIL);
+    const bystander = await request(shop.id, "other@example.com");
+    const lookalike = await request(shop.id, "aXb@example.com");
+    const otherShop = await request(other.id, EMAIL);
+
+    // No review at all: the requests still go.
+    await redactCustomer(SHOP, EMAIL);
+    await redactCustomer(SHOP, "a_b@example.com");
+
+    expect(
+      (await db.reviewRequest.findMany({ select: { id: true } }))
+        .map((r) => r.id)
+        .sort(),
+    ).toEqual([bystander.id, lookalike.id, otherShop.id].sort());
+  });
+
+  it("does not delete the review requests if the anonymising fails", async () => {
+    const shop = await makeShop();
+    await makeReview(shop.id, EMAIL);
+    await db.reviewRequest.create({
+      data: {
+        shopId: shop.id,
+        orderId: "gid://shopify/Order/1",
+        customerEmail: EMAIL,
+        productId: "gid://shopify/Product/9392803971322",
+        token: "token-1",
+        sendAt: new Date("2026-12-10T10:00:00.000Z"),
+      },
+    });
+    failInTransaction("review", "updateMany");
+    await expect(redactCustomer(SHOP, EMAIL)).rejects.toThrow();
+    expect(await db.reviewRequest.count()).toBe(1);
   });
 
   it("queues no file row when there are only paths", async () => {

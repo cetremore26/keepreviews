@@ -547,6 +547,36 @@ describe("copies in Shopify Files", () => {
     expect(admin.files.size).toBe(0);
   });
 
+  it("tries again a file that is not ready yet, until it is deleted", async () => {
+    // customers/redact queues the file of a copy Shopify has not finished.
+    const admin = filesAdmin();
+    admin.files.get(fileIds[1])!.fileStatus = "UPLOADED";
+    const id = await filesDeletion();
+
+    expect(await run({ adminFor: async () => admin })).toEqual({
+      done: 0,
+      waiting: 1,
+    });
+    expect(admin.files.has(fileIds[1])).toBe(true);
+    expect(await row(id)).toMatchObject({
+      attempts: 1,
+      doneAt: null,
+      nextAttemptAt: at(MINUTE),
+    });
+    expect(logged()).toEqual([
+      `Storage deletion ${id} (SHOPIFY_FILES) failed: FilesError`,
+    ]);
+
+    admin.files.get(fileIds[1])!.fileStatus = "READY";
+    clock = at(MINUTE);
+    expect(await run({ adminFor: async () => admin })).toEqual({
+      done: 1,
+      waiting: 0,
+    });
+    expect(admin.files.size).toBe(0);
+    expect((await row(id)).doneAt).toEqual(at(MINUTE));
+  });
+
   it("spends an attempt on any other failure", async () => {
     const broken: AdminClient = {
       graphql: async () => new Response("oops", { status: 502 }),

@@ -11,6 +11,10 @@ import { storagePathFromUrl } from "./supabase-storage.server";
  * nothing here calls Supabase or Shopify.
  */
 
+/** Every row of a big shop goes in one cascade, which can take longer than
+ *  the 5 seconds Prisma gives a transaction by default. */
+const SHOP_TRANSACTION = { timeout: 60_000, maxWait: 10_000 };
+
 /** Uninstall + compliance waiting period: erase the shop's folder and every
  *  row of the shop. */
 export async function redactShop(shopDomain: string): Promise<void> {
@@ -36,17 +40,18 @@ export async function redactShop(shopDomain: string): Promise<void> {
       }
     }
     await tx.shop.deleteMany({ where: { domain: shopDomain } });
-  });
+  }, SHOP_TRANSACTION);
 }
 
 /** Erase a customer's personal data: their photos go (the files are queued),
- *  their name and email are wiped from their reviews, and the text and rating
- *  stay. */
+ *  their name and email are wiped from their reviews, their pending review
+ *  requests are deleted, and the text and rating stay. */
 export async function redactCustomer(
   shopDomain: string,
   email: string,
 ): Promise<void> {
-  if (!email) return;
+  const wanted = email.trim();
+  if (!wanted) return;
 
   await db.$transaction(async (tx) => {
     const shop = await tx.shop.findUnique({
@@ -55,16 +60,29 @@ export async function redactCustomer(
     });
     if (!shop) return;
 
-    const photos = await tx.reviewPhoto.findMany({
-      where: { review: { shopId: shop.id, authorEmail: email } },
-      select: {
-        id: true,
-        url: true,
-        sourceUrl: true,
-        copyStatus: true,
-        shopifyFileId: true,
-      },
-    });
+    // Emails are matched whatever their case, and exactly otherwise. Not
+    // Prisma's mode: "insensitive", which is ILIKE: there `_` and `%` are
+    // wildcards, and a_b@example.com would erase aXb@example.com too.
+    const reviews = await tx.$queryRaw<{ id: string }[]>`
+      SELECT "id" FROM "Review"
+      WHERE "shopId" = ${shop.id} AND lower("authorEmail") = lower(${wanted})`;
+    const reviewIds = reviews.map((review) => review.id);
+
+    await tx.$executeRaw`
+      DELETE FROM "ReviewRequest"
+      WHERE "shopId" = ${shop.id} AND lower("customerEmail") = lower(${wanted})`;
+
+    if (reviewIds.length === 0) return;
+
+    // Deleting and reading in one statement: it waits for a copy pass that
+    // is writing a photo's file id, and returns the row as that pass left
+    // it, so a file created a moment ago is queued too.
+    const photos = await tx.$queryRaw<
+      { url: string; sourceUrl: string | null; shopifyFileId: string | null }[]
+    >`
+      DELETE FROM "ReviewPhoto"
+      WHERE "reviewId" = ANY(${reviewIds}::text[])
+      RETURNING "url", "sourceUrl", "shopifyFileId"`;
 
     // A photo may point into another shop's folder (a CSV exported from that
     // shop and imported here). Its row goes with the customer, but that file
@@ -77,9 +95,11 @@ export async function redactCustomer(
         const path = url ? storagePathFromUrl(url) : null;
         if (path?.startsWith(folder)) paths.add(path);
       }
-      if (photo.copyStatus === "COPIED" && photo.shopifyFileId) {
-        fileIds.add(photo.shopifyFileId);
-      }
+      // Any file id, not only a finished copy's: a submitted file already
+      // exists in the merchant's Files, and nothing would point at it once
+      // the photo is gone. Deleting it before it is ready fails, and the
+      // processor tries again until it can.
+      if (photo.shopifyFileId) fileIds.add(photo.shopifyFileId);
     }
 
     if (paths.size > 0 && isShopDomain(shopDomain)) {
@@ -92,11 +112,8 @@ export async function redactCustomer(
         data: { kind: "SHOPIFY_FILES", shopDomain, fileIds: [...fileIds] },
       });
     }
-    await tx.reviewPhoto.deleteMany({
-      where: { id: { in: photos.map((photo) => photo.id) } },
-    });
     await tx.review.updateMany({
-      where: { shopId: shop.id, authorEmail: email },
+      where: { id: { in: reviewIds } },
       data: { authorName: "Deleted user", authorEmail: null },
     });
   });
