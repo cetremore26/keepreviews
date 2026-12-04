@@ -45,7 +45,6 @@
     "@remix-run/eslint-config": "^2.16.1",
     "@remix-run/route-config": "^2.16.1",
     "@shopify/api-codegen-preset": "^1.1.1",
-    "@shopify/cli": "^4.7.0",
     "@types/eslint": "^9.6.1",
     "@types/node": "^22.2.0",
     "@types/papaparse": "^5.5.2",

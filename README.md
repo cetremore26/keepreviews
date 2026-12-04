@@ -50,6 +50,8 @@ No AI anywhere in the core product. That is a deliberate product decision, not a
 
 ## Local setup
 
+The Shopify CLI is not a dependency of this project: install it globally once with `npm install -g @shopify/cli@4` (the `shopify app ...` scripts in package.json use it).
+
 Create a Postgres database. For local development a container keeps test data fully separate from production. Then copy .env.example to .env, fill in DATABASE_URL, and run:
 
     npm install
