@@ -19,7 +19,7 @@ import type { ImportMarketplace } from "@prisma/client";
 import { authenticate } from "../shopify.server";
 import { PhotoSavingCard } from "../components/PhotoSavingCard";
 import { getOrCreateShop } from "../models/shop.server";
-import { syncShopPlanFromShopify } from "../services/billing.server";
+import { syncPlanOrKeep } from "../services/plan-sync.server";
 import { getPlan } from "../config/plans.server";
 import {
   importReviewsFromCsv,
@@ -65,9 +65,7 @@ function tooLargeMessage(actualBytes?: number): string {
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const { session, billing, scopes } = await authenticate.admin(request);
   const shopRecord = await getOrCreateShop(session.shop);
-  const shop = await syncShopPlanFromShopify(session.shop, billing).catch(
-    () => shopRecord,
-  );
+  const shop = await syncPlanOrKeep(session.shop, billing, shopRecord);
 
   const batches = await listRecentImportBatches(shop.id);
   // Read here too, so the photo card is right on first paint; its polls then
@@ -103,9 +101,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   }
 
   const shopRecord = await getOrCreateShop(session.shop);
-  const shop = await syncShopPlanFromShopify(session.shop, billing).catch(
-    () => shopRecord,
-  );
+  const shop = await syncPlanOrKeep(session.shop, billing, shopRecord);
 
   const formData = await request.formData();
   const marketplace = String(formData.get("marketplace") ?? "") as ImportMarketplace;

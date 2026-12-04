@@ -6,7 +6,7 @@ import { setShopPlan } from "../models/shop.server";
 // Derived from our concrete `authenticate.admin` (not the library's generic
 // AdminContext type) so the plan name we configured in shopify.server.ts is
 // recognized as a valid key instead of widening to `never`.
-type Billing = Awaited<ReturnType<typeof authenticate.admin>>["billing"];
+export type Billing = Awaited<ReturnType<typeof authenticate.admin>>["billing"];
 
 /**
  * Shopify's Billing API is the source of truth for whether a shop is

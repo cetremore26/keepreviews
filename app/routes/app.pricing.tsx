@@ -21,14 +21,13 @@ import {
   requestProSubscription,
   cancelProSubscription,
 } from "../services/billing.server";
+import { syncPlanOrKeep } from "../services/plan-sync.server";
 import { PLANS } from "../config/plans.server";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const { session, billing } = await authenticate.admin(request);
   const shopRecord = await getOrCreateShop(session.shop);
-  const shop = await syncShopPlanFromShopify(session.shop, billing).catch(
-    () => shopRecord,
-  );
+  const shop = await syncPlanOrKeep(session.shop, billing, shopRecord);
 
   return {
     plan: shop.plan,

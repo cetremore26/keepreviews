@@ -21,16 +21,14 @@ import {
   updateWidgetSettings,
   updateReviewRequestSettings,
 } from "../models/shop.server";
-import { syncShopPlanFromShopify } from "../services/billing.server";
+import { syncPlanOrKeep } from "../services/plan-sync.server";
 import { getPlan } from "../config/plans.server";
 import { logAudit } from "../utils/audit-log.server";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const { session, billing } = await authenticate.admin(request);
   const shopRecord = await getOrCreateShop(session.shop);
-  const shop = await syncShopPlanFromShopify(session.shop, billing).catch(
-    () => shopRecord,
-  );
+  const shop = await syncPlanOrKeep(session.shop, billing, shopRecord);
 
   return {
     plan: getPlan(shop.plan),
@@ -47,9 +45,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
 export const action = async ({ request }: ActionFunctionArgs) => {
   const { session, billing } = await authenticate.admin(request);
   const shopRecord = await getOrCreateShop(session.shop);
-  const shop = await syncShopPlanFromShopify(session.shop, billing).catch(
-    () => shopRecord,
-  );
+  const shop = await syncPlanOrKeep(session.shop, billing, shopRecord);
 
   const formData = await request.formData();
   const intent = String(formData.get("intent") ?? "");
