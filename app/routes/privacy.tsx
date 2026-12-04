@@ -3,7 +3,7 @@ export default function Privacy() {
     <div style={{ maxWidth: 720, margin: "0 auto", padding: "3rem 1.5rem", fontFamily: "system-ui, sans-serif", lineHeight: 1.6, color: "#1a1a1a" }}>
       <h1>KeepReviews Privacy Policy</h1>
       <p>
-        <em>Last updated: December 3, 2026</em>
+        <em>Last updated: December 4, 2026</em>
       </p>
 
       <p>
@@ -107,10 +107,11 @@ export default function Privacy() {
         <li>
           If a customer asks you to delete their personal data, KeepReviews
           follows Shopify's standard data erasure request: when Shopify sends
-          it, the customer's name and email are removed from their reviews and
-          their review photos are deleted, including copies in your Shopify
-          Files when the app has access to them. The review text and rating
-          remain (a product opinion isn't itself personal data).
+          it, the customer's name and email are removed from their reviews,
+          any review request emails waiting to be sent to them are cancelled,
+          and their review photos are deleted, including copies in your
+          Shopify Files when the app has access to them. The review text and
+          rating remain (a product opinion isn't itself personal data).
         </li>
         <li>
           If you uninstall the app, your store's reviews, reviewer names and
