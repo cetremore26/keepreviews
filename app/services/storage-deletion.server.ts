@@ -44,6 +44,9 @@ const RETRY_WAITS = [MINUTE, 10 * MINUTE, HOUR, 6 * HOUR, DAY];
  *  is not an attempt. */
 const PAUSE = MINUTE;
 const STUCK_AFTER = 7 * DAY;
+/** How far before a folder deletion was asked for a file may be created and
+ *  still be left alone as new. */
+const NEW_FILE_MARGIN = 5 * MINUTE;
 const WARN_EVERY = DAY;
 const KEEP_DONE_FOR = 30 * DAY;
 
@@ -151,10 +154,17 @@ async function releaseBytes(bytes: number, now: Date): Promise<void> {
 }
 
 /** A file that was in the folder when the deletion was asked for. One created
- *  later belongs to the shop as reinstalled, and so does one Storage gives no
- *  date for: neither is ours to delete. */
+ *  later belongs to the shop as reinstalled, and is not ours to delete. The
+ *  line is drawn NEW_FILE_MARGIN early, because Storage's clock is not ours:
+ *  a file just uploaded by a reinstalled shop stays safe, and an old one
+ *  cannot be that recent, since shop/redact comes 48 hours after the
+ *  uninstall. A file Storage gives no date for counts as old: a missing date
+ *  is an anomaly, not a sign that the file is new. */
 function isFromBefore(file: { createdAt: Date | null }, row: Claimed): boolean {
-  return file.createdAt !== null && file.createdAt <= row.createdAt;
+  return (
+    file.createdAt === null ||
+    file.createdAt.getTime() <= row.createdAt.getTime() - NEW_FILE_MARGIN
+  );
 }
 
 /** Deletes the shop's folder a page at a time, the oldest files first: what

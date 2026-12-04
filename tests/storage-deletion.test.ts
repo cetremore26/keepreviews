@@ -15,6 +15,7 @@ import {
 } from "../app/services/storage-deletion.server";
 import type { AdminClient } from "../app/services/shopify-files.server";
 import { action } from "../app/routes/cron.delete-stored-photos";
+import { redactShop } from "../app/services/customer-redaction.server";
 import { fakeFilesAdmin, resetDatabase } from "./helpers";
 
 const SECOND = 1000;
@@ -47,7 +48,12 @@ function fakeStorage() {
   const files = new Map<string, number>();
   /** When each file was created; a day before T0 unless a test says. */
   const created = new Map<string, Date>();
+  /** Files Storage lists without a creation date. */
+  const undated = new Set<string>();
   const createdAt = (path: string) => created.get(path) ?? at(-DAY);
+  // Like Postgres, an undated file sorts after every dated one.
+  const sortTime = (path: string) =>
+    undated.has(path) ? Infinity : createdAt(path).getTime();
   const control = {
     failList: new Set<number>(),
     failRemove: new Set<number>(),
@@ -76,15 +82,16 @@ function fakeStorage() {
           .sort()
           .sort((a, b) =>
             byCreation
-              ? createdAt(`${body.prefix}${a}`).getTime() -
-                createdAt(`${body.prefix}${b}`).getTime()
+              ? sortTime(`${body.prefix}${a}`) - sortTime(`${body.prefix}${b}`) || 0
               : 0,
           )
           .slice(body.offset, body.offset + body.limit)
           .map((name, i) => ({
             name,
             id: `object-${i}`,
-            created_at: createdAt(`${body.prefix}${name}`).toISOString(),
+            ...(undated.has(`${body.prefix}${name}`)
+              ? {}
+              : { created_at: createdAt(`${body.prefix}${name}`).toISOString() }),
             metadata: { size: files.get(`${body.prefix}${name}`) },
           }));
         return Response.json(page);
@@ -114,6 +121,7 @@ function fakeStorage() {
   return {
     files,
     created,
+    undated,
     control,
     listed,
     removeBatches,
@@ -242,10 +250,12 @@ describe("a shop's folder", () => {
     // The shop reinstalled while its folder's deletion was still pending, and
     // its new photos land in the same folder. By name the new ones come
     // first; by creation the old ones do, and a page has both.
+    // Files from up to 5 minutes before it was asked for count as new too:
+    // the two clocks may differ, and an old photo cannot be that recent.
     const asked = at(-HOUR);
     storage.fill(SHOP, 1500, 10, at(-2 * DAY), "photo");
-    storage.fill(SHOP, 1, 10, asked, "edge");
-    storage.fill(SHOP, 1200, 10, at(-HOUR + SECOND), "new");
+    storage.fill(SHOP, 1, 10, at(-HOUR - 5 * MINUTE), "edge");
+    storage.fill(SHOP, 1200, 10, at(-HOUR - 5 * MINUTE + SECOND), "new");
     const id = await deletion({ createdAt: asked });
 
     expect(await run()).toEqual({ done: 1, waiting: 0 });
@@ -253,13 +263,52 @@ describe("a shop's folder", () => {
     const left = [...storage.files.keys()];
     expect(left).toHaveLength(1200);
     expect(left.every((path) => path.startsWith(`${SHOP}/new-`))).toBe(true);
-    // Every old file went, the one created at the very moment included, and
-    // no delete ever named a new one.
+    // Every old file went, the one exactly 5 minutes before included, and no
+    // delete ever named a new one.
     expect(storage.removeBatches.map((batch) => batch.length)).toEqual([1000, 501]);
     expect(storage.removeBatches.flat().some((path) => path.includes("/new-"))).toBe(false);
     // Two pages to delete, and one with only new files, which ends it.
     expect(storage.listed).toHaveLength(3);
     expect((await row(id)).doneAt).toEqual(T0);
+  });
+
+  it("deletes a file Storage gives no creation date for", async () => {
+    storage.fill(SHOP, 3, 10, at(-2 * DAY), "photo");
+    storage.fill(SHOP, 2, 10, at(-2 * DAY), "undated");
+    for (const path of storage.files.keys()) {
+      if (path.includes("/undated-")) storage.undated.add(path);
+    }
+    storage.fill(SHOP, 2, 10, at(-MINUTE), "new");
+    const id = await deletion({ createdAt: at(-HOUR) });
+
+    expect(await run()).toEqual({ done: 1, waiting: 0 });
+
+    expect([...storage.files.keys()].sort()).toEqual([
+      `${SHOP}/new-00000.jpg`,
+      `${SHOP}/new-00001.jpg`,
+    ]);
+    expect((await row(id)).doneAt).toEqual(T0);
+  });
+
+  it("deletes what was uploaded between two shop redactions while the first was pending", async () => {
+    // Redacted three days ago, with the folder's deletion stuck since. The
+    // shop reinstalled, uploaded, uninstalled, and is redacted again now: the
+    // pending row is reused, and must now cover the new upload too.
+    const real = Date.now();
+    const first = await deletion({
+      createdAt: new Date(real - 3 * DAY),
+      nextAttemptAt: new Date(real - MINUTE),
+      attempts: 4,
+    });
+    storage.fill(SHOP, 1, 10, new Date(real - 4 * DAY), "old");
+    storage.fill(SHOP, 1, 10, new Date(real - DAY), "between");
+
+    await redactShop(SHOP);
+    clock = new Date(Date.now() + MINUTE);
+    expect(await run()).toEqual({ done: 1, waiting: 0 });
+
+    expect((await db.storageDeletion.findMany()).map((r) => r.id)).toEqual([first]);
+    expect(storage.countIn(SHOP)).toBe(0);
   });
 
   it("keeps what is left after a failure, waits a minute, and finishes on the next pass", async () => {

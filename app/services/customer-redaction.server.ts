@@ -33,7 +33,15 @@ export async function redactShop(shopDomain: string): Promise<void> {
         where: { kind: "SUPABASE_PREFIX", prefix: folder, doneAt: null },
         select: { id: true },
       });
-      if (!pending) {
+      if (pending) {
+        // The folder's deletion only takes files created before its row, and
+        // the shop may have reinstalled and uploaded since that row was
+        // written: it now covers them too. Its 7-day warning starts again.
+        await tx.storageDeletion.update({
+          where: { id: pending.id },
+          data: { createdAt: new Date() },
+        });
+      } else {
         await tx.storageDeletion.create({
           data: { kind: "SUPABASE_PREFIX", shopDomain, prefix: folder },
         });
