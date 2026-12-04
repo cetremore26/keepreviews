@@ -49,8 +49,9 @@ const MARKETPLACE_SOURCES: ImportMarketplace[] = [
  *  exercised instead of rotting as dead code behind a condition nothing
  *  meets.
  *
- *  Photos are the expensive part and are already off on Free
- *  (photosInReviews: false), so what this bounds is plain text. */
+ *  Imported reviews keep up to 6 photo rows each on every plan, so this
+ *  also bounds those rows. They are URLs only: the files themselves live in
+ *  the merchant's own Shopify Files, not in our storage. */
 const FREE_IMPORT_STORAGE_CEILING = 50_000;
 
 export interface PlanDefinition {

@@ -2,7 +2,7 @@ import db from "../db.server";
 import { getPlan, type PlanId } from "../config/plans.server";
 import { normalizeProductId } from "../utils/product-id.server";
 import { cleanText } from "../utils/text.server";
-import type { ReviewStatus, ReviewSource } from "@prisma/client";
+import type { Prisma, ReviewStatus, ReviewSource } from "@prisma/client";
 
 /**
  * All read/write access to reviews goes through here. This is where the
@@ -15,6 +15,13 @@ import type { ReviewStatus, ReviewSource } from "@prisma/client";
 
 export const MAX_BODY_LENGTH = 5000;
 export const MAX_NAME_LENGTH = 200;
+
+/** Photos in the order they were added. Without an ORDER BY, Postgres returns
+ *  rows in storage order, and updating one (as the copy job does) moves it,
+ *  which would reshuffle a review's photos on the storefront. */
+const PHOTOS_IN_ORDER: { orderBy: Prisma.ReviewPhotoOrderByWithRelationInput[] } = {
+  orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+};
 
 export class ReviewValidationError extends Error {}
 
@@ -130,7 +137,7 @@ export async function listReviewsForWidget(
         { id: "desc" },
       ],
       take: plan.features.maxDisplayedReviews ?? undefined,
-      include: { photos: true },
+      include: { photos: PHOTOS_IN_ORDER },
     }),
     db.review.aggregate({
       where: { shopId, productId, status: "APPROVED" },
@@ -167,7 +174,7 @@ export async function listReviewsForAdmin(
       ...(productId ? { productId } : {}),
     },
     orderBy: { createdAt: "desc" },
-    include: { photos: true },
+    include: { photos: PHOTOS_IN_ORDER },
   });
 }
 
@@ -195,6 +202,6 @@ export async function listAllReviewsForExport(shopId: string) {
   return db.review.findMany({
     where: { shopId },
     orderBy: { createdAt: "desc" },
-    include: { photos: true },
+    include: { photos: PHOTOS_IN_ORDER },
   });
 }

@@ -6,6 +6,8 @@ import {
 import { getShopByDomain } from "../models/shop.server";
 import { listReviewsForWidget } from "../services/reviews.server";
 import { getPlan } from "../config/plans.server";
+import { isPhotoVisible } from "../services/photo-visibility.server";
+import { thumbnailUrl } from "../utils/photo-url.server";
 import { checkRateLimit, getClientIp } from "../utils/rate-limit.server";
 
 // Generous — this fires once per real product-page view, and one IP can
@@ -70,7 +72,9 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       authorName: review.authorName,
       body: review.body,
       createdAt: review.createdAt,
-      photoUrls: review.photos.map((p) => p.url),
+      photoUrls: review.photos
+        .filter((p) => isPhotoVisible(p, shop.plan))
+        .map((p) => thumbnailUrl(p.url, 256)),
     })),
     averageRating,
     totalApprovedCount,

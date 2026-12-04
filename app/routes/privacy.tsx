@@ -3,7 +3,7 @@ export default function Privacy() {
     <div style={{ maxWidth: 720, margin: "0 auto", padding: "3rem 1.5rem", fontFamily: "system-ui, sans-serif", lineHeight: 1.6, color: "#1a1a1a" }}>
       <h1>KeepReviews Privacy Policy</h1>
       <p>
-        <em>Last updated: August 29, 2026</em>
+        <em>Last updated: December 2, 2026</em>
       </p>
 
       <p>
@@ -16,7 +16,8 @@ export default function Privacy() {
       <h2>Data collected from your store</h2>
       <p>
         When you install KeepReviews, Shopify grants the app access to your
-        store's product and order data through the following API scopes:
+        store's product and order data through the scopes below; write_files,
+        for your store's Files, is granted only if you allow it later:
       </p>
       <ul>
         <li>
@@ -30,6 +31,12 @@ export default function Privacy() {
           review your purchase" email, using the customer's email and the
           products they bought.
         </li>
+        <li>
+          <strong>write_files</strong> — optional, and never requested when
+          you install the app. It is only asked for on the import page, when
+          imported reviews have photos waiting, and it is used only to save
+          those photos into your own Shopify Files.
+        </li>
       </ul>
 
       <h2>Data collected from your customers</h2>
@@ -42,6 +49,16 @@ export default function Privacy() {
       <p>
         None of this is collected silently — it's only ever what the
         customer typed into the visible review form on your storefront.
+      </p>
+
+      <p>
+        Photos that come with reviews you import from a CSV are handled
+        differently. If you allow the optional write_files permission,
+        Shopify copies them into your store's own Shopify Files (Shopify
+        downloads them; KeepReviews' server never does), and your storefront
+        shows them from Shopify's CDN. Photos imported before this copying
+        existed keep showing from the address in your CSV until their copy
+        finishes, or for good if it can't be made.
       </p>
 
       <h2>How data is used</h2>
@@ -62,7 +79,7 @@ export default function Privacy() {
       <h2>Where data is stored</h2>
       <p>KeepReviews uses a small number of infrastructure providers to run the app:</p>
       <ul>
-        <li><strong>Supabase</strong> — hosts the app's database and any review photos.</li>
+        <li><strong>Supabase</strong> — hosts the app's database and the photos customers upload through the review form.</li>
         <li><strong>Resend</strong> — delivers the post-purchase review request emails, if you've enabled that feature.</li>
         <li><strong>Render</strong> — hosts the app's server.</li>
       </ul>
@@ -95,10 +112,18 @@ export default function Privacy() {
           itself personal data).
         </li>
         <li>
-          If you uninstall the app, all of your store's data — reviews,
-          reviewer names and emails, everything — is permanently deleted
-          after Shopify's standard compliance waiting period. Nothing is
-          retained "just in case" past that point.
+          If you uninstall the app, your store's reviews and reviewer names
+          and emails are permanently deleted from KeepReviews' database after
+          Shopify's standard compliance waiting period. Photos customers
+          uploaded through the review form are not yet removed from file
+          storage automatically at that point; contact us at{" "}
+          <a href="mailto:soporte@keepreviews.c3lect.com">
+            soporte@keepreviews.c3lect.com
+          </a>{" "}
+          and we will delete them. Photos saved to your Shopify Files stay in
+          your store: they belong to you, and you can delete them from
+          Content &gt; Files. After uninstalling, the app no longer has access
+          to delete them.
         </li>
       </ul>
 

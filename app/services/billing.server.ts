@@ -18,8 +18,9 @@ type Billing = Awaited<ReturnType<typeof authenticate.admin>>["billing"];
  *    webhooks), and
  *  - from the app_subscriptions/update webhook (fast path).
  *
- * Downgrading here only ever changes `Shop.plan` — it must never touch the
- * Review table.
+ * Downgrading here changes `Shop.plan` and, on a real PRO to FREE transition,
+ * marks the shop's copied photos keepVisible (see setShopPlan). It must never
+ * delete or hide a review.
  */
 export async function syncShopPlanFromShopify(
   domain: string,

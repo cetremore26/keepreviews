@@ -13,6 +13,12 @@ import { loadEnv } from "vite";
  * DATABASE_URL in .env by swapping the database name for keepreviews_test,
  * so `npm test` works against the same local Docker Postgres as `npm run
  * dev` without touching the dev data.
+ *
+ * A "localhost" host is returned as 127.0.0.1. Prisma's engine resolves
+ * localhost to ::1 first, which the Docker container does not listen on, and
+ * on Windows every new connection then waits about 2 s before falling back
+ * to IPv4. That makes tests that open connections slow, and parallel
+ * interactive transactions fail with P2028. 127.0.0.1 connects in ~30 ms.
  */
 export function resolveTestDatabaseUrl(): string {
   const env = { ...loadEnv("test", process.cwd(), ""), ...process.env };
@@ -38,6 +44,11 @@ export function resolveTestDatabaseUrl(): string {
       `Refusing to run tests against ${parsed.hostname}/${databaseName}: ` +
         "the test database must be on localhost and its name must end in _test.",
     );
+  }
+
+  if (parsed.hostname === "localhost") {
+    parsed.hostname = "127.0.0.1";
+    return parsed.toString();
   }
 
   return url;

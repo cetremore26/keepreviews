@@ -12,7 +12,8 @@ import type { ShopifySubscriptionStatus } from "../services/billing.server";
  * ever missed — never rely on a webhook alone for something that gates
  * paid features.
  *
- * This handler only ever writes Shop.plan. It must never touch reviews.
+ * This handler only ever goes through setShopPlan. It must never delete or
+ * hide reviews.
  */
 export const action = async ({ request }: ActionFunctionArgs) => {
   const { shop, payload } = await authenticate.webhook(request);
