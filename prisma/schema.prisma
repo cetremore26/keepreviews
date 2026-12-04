@@ -365,3 +365,35 @@ model StorageUsage {
   lastAlertAt DateTime?
   updatedAt   DateTime  @updatedAt
 }
+
+enum StorageDeletionKind {
+  SUPABASE_PREFIX
+  SUPABASE_PATHS
+  SHOPIFY_FILES
+}
+
+// Photos to erase because Shopify asked us to (shop/redact, customers/redact),
+// written by the webhook and carried out by the delete-stored-photos cron
+// until nothing is left. Paths are relative to the review-photos bucket and
+// always inside the shop's own folder; no URLs and no customer data. A row is
+// never removed while unfinished: doneAt says it finished, and the processor
+// deletes it 30 days later. See storage-deletion.server.ts.
+model StorageDeletion {
+  id            String              @id @default(cuid())
+  kind          StorageDeletionKind
+  shopDomain    String
+  // SUPABASE_PREFIX: the shop's folder, "{shopDomain}/".
+  prefix        String?
+  // SUPABASE_PATHS: files inside the shop's folder.
+  paths         String[]
+  // SHOPIFY_FILES: ids of copies in the merchant's Shopify Files.
+  fileIds       String[]
+  attempts      Int                 @default(0)
+  // When the row is due; while a pass holds it, when its lease runs out.
+  nextAttemptAt DateTime            @default(now())
+  lastWarnedAt  DateTime?
+  doneAt        DateTime?
+  createdAt     DateTime            @default(now())
+
+  @@index([doneAt, nextAttemptAt])
+}

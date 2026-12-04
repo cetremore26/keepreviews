@@ -291,6 +291,30 @@ function failedAttempt(
   };
 }
 
+/**
+ * Queues for deletion a file created for a photo that was deleted meanwhile:
+ * customers/redact found the photo still pending, with no file to queue, and
+ * nothing would ever point at this one. Only the shop's domain and the file
+ * id go in the row. Nothing when the photo still exists (another pass sent it
+ * again; see submitBatch), nor when the shop is gone: after shop/redact its
+ * files are out of reach, and no row should name the shop.
+ */
+async function queueOrphanedFile(
+  shopId: string,
+  photoId: string,
+  fileId: string,
+): Promise<void> {
+  if ((await db.reviewPhoto.count({ where: { id: photoId } })) > 0) return;
+  const shop = await db.shop.findUnique({
+    where: { id: shopId },
+    select: { domain: true },
+  });
+  if (!shop) return;
+  await db.storageDeletion.create({
+    data: { kind: "SHOPIFY_FILES", shopDomain: shop.domain, fileIds: [fileId] },
+  });
+}
+
 type Counts = { submitted: number; copied: number; failed: number };
 
 /** Sends due photos to Shopify. False when the app may not use Files. */
@@ -337,6 +361,7 @@ async function submitBatch(
         nextAttemptAt: later(now, FIRST_CHECK),
       });
       if (written) counts.submitted += 1;
+      else await queueOrphanedFile(shopId, photo.id, result.fileId);
     } else {
       // Shopify refused the URL itself; sending it again would not help.
       const { reason } = classifyCopyFailure(null, result.error);

@@ -1,7 +1,6 @@
 import type { ActionFunctionArgs } from "@remix-run/node";
 import { authenticate } from "../shopify.server";
-import { getShopByDomain } from "../models/shop.server";
-import db from "../db.server";
+import { redactCustomer } from "../services/customer-redaction.server";
 
 /**
  * Mandatory GDPR compliance webhook: erase personal data for one customer,
@@ -12,7 +11,7 @@ import db from "../db.server";
  *
  * We anonymize rather than delete the review outright: the rating and text
  * stay (a product review's text is not itself the customer's personal
- * data), but anything that identifies the person is wiped.
+ * data), but anything that identifies the person is wiped, photos included.
  */
 export const action = async ({ request }: ActionFunctionArgs) => {
   const { shop: shopDomain, payload } = await authenticate.webhook(request);
@@ -22,13 +21,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     | undefined;
 
   if (customerEmail) {
-    const shop = await getShopByDomain(shopDomain);
-    if (shop) {
-      await db.review.updateMany({
-        where: { shopId: shop.id, authorEmail: customerEmail },
-        data: { authorName: "Deleted user", authorEmail: null },
-      });
-    }
+    await redactCustomer(shopDomain, customerEmail);
   }
 
   return new Response();

@@ -101,6 +101,7 @@ export async function resetDatabase() {
   await db.reviewImportBatch.deleteMany();
   await db.reviewRequest.deleteMany();
   await db.shop.deleteMany();
+  await db.storageDeletion.deleteMany();
 }
 
 /** The SQL of a migration under test, read from the repo so the test runs the

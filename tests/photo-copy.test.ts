@@ -455,6 +455,8 @@ describe("two passes", () => {
     const slow = await copyPhotosForShop(shopId, admin, T0);
 
     expect(slow.submitted).toBe(0);
+    // The photo still exists, so its file is not one to erase.
+    expect(await db.storageDeletion.count()).toBe(0);
     // The inner pass created its file first.
     expect(await row(id)).toMatchObject({
       copyStatus: "SUBMITTED",
@@ -1251,6 +1253,46 @@ describe("things that disappear during a pass", () => {
       expect(pass).toMatchObject({ submitted: 0, failed: 0, waiting: 0, nextAt: null });
       expect(await allRows()).toEqual([]);
     }
+  });
+
+  it("a photo deleted while its file is created has the file queued for deletion", async () => {
+    // customers/redact found the photo still pending, without a file to queue.
+    const admin = fakeFilesAdmin();
+    const doomed = await photo(await review(), 1);
+    const kept = await photo(await review(), 2);
+    admin.control.onFileCreate = async () => {
+      await db.reviewPhoto.delete({ where: { id: doomed } });
+    };
+
+    const pass = await copyPhotosForShop(shopId, admin, T0);
+
+    expect(pass).toMatchObject({ submitted: 1, failed: 0 });
+    expect((await row(kept)).copyStatus).toBe("SUBMITTED");
+    const queued = await db.storageDeletion.findMany();
+    expect(queued).toHaveLength(1);
+    expect(queued[0]).toMatchObject({
+      kind: "SHOPIFY_FILES",
+      shopDomain: SHOP_DOMAIN,
+      prefix: null,
+      paths: [],
+      fileIds: admin.idsFor(source(1)),
+      doneAt: null,
+    });
+    expect(admin.idsFor(source(1))).toHaveLength(1);
+  });
+
+  it("a shop deleted while its files are created queues nothing", async () => {
+    // shop/redact comes after the uninstall: the files are out of reach, and
+    // no row should name the shop.
+    const admin = fakeFilesAdmin();
+    await photo(await review(), 1);
+    admin.control.onFileCreate = async () => {
+      await db.shop.delete({ where: { id: shopId } });
+    };
+
+    await copyPhotosForShop(shopId, admin, T0);
+
+    expect(await db.storageDeletion.count()).toBe(0);
   });
 
   it.each(["review", "shop"] as const)("a %s deleted while checking does not break it", async (what) => {

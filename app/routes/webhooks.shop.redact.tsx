@@ -1,6 +1,6 @@
 import type { ActionFunctionArgs } from "@remix-run/node";
 import { authenticate } from "../shopify.server";
-import db from "../db.server";
+import { redactShop } from "../services/customer-redaction.server";
 
 /**
  * Mandatory GDPR compliance webhook, sent 48h after a shop uninstalls the
@@ -9,13 +9,13 @@ import db from "../db.server";
  * is the one case where deleting everything is both required and correct —
  * the merchant no longer has the app, and Shopify mandates cleanup.
  *
- * The Shop -> Review -> ReviewPhoto / ReviewRequest cascade (onDelete:
- * Cascade in prisma/schema.prisma) means deleting the Shop row is enough.
+ * redactShop deletes the shop's rows and queues its uploaded photos for
+ * deletion; the files go later, not in this request.
  */
 export const action = async ({ request }: ActionFunctionArgs) => {
   const { shop: shopDomain } = await authenticate.webhook(request);
 
-  await db.shop.deleteMany({ where: { domain: shopDomain } });
+  await redactShop(shopDomain);
 
   return new Response();
 };
