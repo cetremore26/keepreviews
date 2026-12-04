@@ -1,6 +1,7 @@
 import db from "../db.server";
 import { getPlan, type PlanId } from "../config/plans.server";
 import { normalizeProductId } from "../utils/product-id.server";
+import { cleanText } from "../utils/text.server";
 import type { Prisma, ReviewStatus, ReviewSource } from "@prisma/client";
 
 /**
@@ -58,8 +59,8 @@ export async function submitReview(
 ) {
   assertValidRating(input.rating);
 
-  const authorName = input.authorName.trim().slice(0, MAX_NAME_LENGTH);
-  const body = input.body.trim().slice(0, MAX_BODY_LENGTH);
+  const authorName = cleanText(cleanText(input.authorName).trim(), MAX_NAME_LENGTH);
+  const body = cleanText(cleanText(input.body).trim(), MAX_BODY_LENGTH);
 
   if (!authorName) {
     throw new ReviewValidationError("Author name is required.");
@@ -83,10 +84,10 @@ export async function submitReview(
     data: {
       shopId: input.shopId,
       productId,
-      productTitle: input.productTitle ?? null,
+      productTitle: input.productTitle ? cleanText(input.productTitle) : null,
       rating: input.rating,
       authorName,
-      authorEmail: input.authorEmail?.trim() || null,
+      authorEmail: (input.authorEmail && cleanText(input.authorEmail).trim()) || null,
       body,
       source: input.source,
       photos: {
