@@ -346,6 +346,26 @@ async function deleteChunk(admin: AdminClient, ids: string[]): Promise<void> {
   if (!payload) throw filesError(null);
 
   const userErrors = payload.userErrors ?? [];
+  if (userErrors.length === 0) return;
+
+  if (ids.length > 1) {
+    // A missing or locked id may have made Shopify reject the whole call, so
+    // do not trust the answer: ask again, alone, for every id it did not list
+    // as deleted. A failure does not stop the rest; the worst is thrown after.
+    const deleted = new Set(payload.deletedFileIds ?? []);
+    const failures: unknown[] = [];
+    for (const id of ids.filter((id) => !deleted.has(id))) {
+      try {
+        await deleteChunk(admin, [id]);
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+    throwWorst(failures);
+    return;
+  }
+
+  // One id: a missing file is simply gone; anything else means it is still there.
   const others = userErrors.filter((e) => e.code !== "FILE_DOES_NOT_EXIST");
   if (others.length > 0) {
     // NON_READY_STATE and FILE_LOCKED land here: the file is still there, so
@@ -353,16 +373,18 @@ async function deleteChunk(admin: AdminClient, ids: string[]): Promise<void> {
     const codes = [...new Set(others.map((e) => e.code ?? "UNKNOWN"))].join(", ");
     throw new FilesError(`Shopify could not delete files (${codes}).`);
   }
+}
 
-  if (userErrors.length > 0 && ids.length > 1) {
-    // A missing id may have made Shopify reject the whole call, so do not
-    // trust the answer: ask again, alone, for every id it did not list as
-    // deleted. A single missing id is simply gone.
-    const deleted = new Set(payload.deletedFileIds ?? []);
-    for (const id of ids.filter((id) => !deleted.has(id))) {
-      await deleteChunk(admin, [id]);
-    }
-  }
+/** Throws the worst of the failures (a redirect first, then access,
+ *  throttling, anything else); does nothing for none. */
+function throwWorst(failures: unknown[]): void {
+  if (failures.length === 0) return;
+  const rank = (e: unknown) => {
+    if (!(e instanceof FilesError)) return 0;
+    if (e instanceof FilesAccessError) return 1;
+    return e instanceof FilesThrottledError ? 2 : 3;
+  };
+  throw failures.sort((a, b) => rank(a) - rank(b))[0];
 }
 
 /** Deletes files. A file that no longer exists counts as deleted. One chunk
@@ -377,11 +399,5 @@ export async function deleteFiles(admin: AdminClient, ids: string[]): Promise<vo
       failures.push(error);
     }
   }
-  if (failures.length === 0) return;
-  const rank = (e: unknown) => {
-    if (!(e instanceof FilesError)) return 0;
-    if (e instanceof FilesAccessError) return 1;
-    return e instanceof FilesThrottledError ? 2 : 3;
-  };
-  throw failures.sort((a, b) => rank(a) - rank(b))[0];
+  throwWorst(failures);
 }
