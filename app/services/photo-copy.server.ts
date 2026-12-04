@@ -582,25 +582,36 @@ export async function photoProgress(shopId: string): Promise<PhotoProgress> {
   return progress;
 }
 
+export type PhotoFailureRow = {
+  id: string;
+  author: string;
+  productTitle: string | null;
+  reason: string;
+};
+
+/** The shop's newest failed photos, up to `limit`, and whether there are
+ *  more than that: one more is read to know, and left out. */
 export async function listPhotoFailures(
   shopId: string,
   limit = 200,
-): Promise<{ id: string; author: string; productTitle: string | null; reason: string }[]> {
-  const photos = await db.$queryRaw<{ id: string; reviewId: string; reason: string | null }[]>`
+): Promise<{ rows: PhotoFailureRow[]; more: boolean }> {
+  const found = await db.$queryRaw<{ id: string; reviewId: string; reason: string | null }[]>`
     SELECT p."id", p."reviewId", p."lastError" AS "reason"
     FROM "ReviewPhoto" p
     WHERE p."copyStatus" = 'FAILED'
       AND p."sourceUrl" IS NOT NULL
       AND ${ofShop(shopId)}
     ORDER BY p."createdAt" DESC, p."id" DESC
-    LIMIT ${limit}`;
+    LIMIT ${limit + 1}`;
+  const more = found.length > limit;
+  const photos = found.slice(0, limit);
   const reviews = await db.review.findMany({
     where: { shopId, id: { in: photos.map((photo) => photo.reviewId) } },
     select: { id: true, authorName: true, productTitle: true },
   });
   const reviewById = new Map(reviews.map((review) => [review.id, review]));
 
-  return photos.flatMap(({ id, reviewId, reason }) => {
+  const rows = photos.flatMap(({ id, reviewId, reason }) => {
     const review = reviewById.get(reviewId);
     if (!review) return []; // deleted in between
     return {
@@ -610,6 +621,7 @@ export async function listPhotoFailures(
       reason: reason ?? REASONS.other,
     };
   });
+  return { rows, more };
 }
 
 /** Queues the shop's failed photos again, from scratch. Returns how many. */

@@ -29,7 +29,7 @@ import {
 } from "../services/review-import.server";
 import { startPhotoCopies } from "../services/photo-copy-runner.server";
 import { ALL_SOURCES, SOURCE_GROUPS, sourceLabel } from "../utils/import-sources";
-import { photoStatus, readFilesGrant } from "../services/photo-status.server";
+import { queuedLine } from "../utils/photo-card";
 
 // Sized from what a real migration export actually weighs per row, measured
 // rather than estimated — the previous 2MB was set when the row limit was
@@ -63,19 +63,18 @@ function tooLargeMessage(actualBytes?: number): string {
 }
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
-  const { session, billing, scopes } = await authenticate.admin(request);
+  const { session, billing } = await authenticate.admin(request);
   const shopRecord = await getOrCreateShop(session.shop);
   const shop = await syncPlanOrKeep(session.shop, billing, shopRecord);
 
   const batches = await listRecentImportBatches(shop.id);
-  // Read here too, so the photo card is right on first paint; its polls then
-  // go to the progress route, which also starts the copies.
-  const photos = await photoStatus(shop, await readFilesGrant(scopes));
+  // Not the photos: counting a large shop's takes over a second, and asking
+  // Shopify for the permission is another call. The card asks for them itself
+  // once the page is up, from the progress route.
 
   return {
     plan: getPlan(shop.plan),
     batches,
-    photos,
   };
 };
 
@@ -141,7 +140,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
 };
 
 export default function ReviewsImport() {
-  const { plan, batches, photos } = useLoaderData<typeof loader>();
+  const { plan, batches } = useLoaderData<typeof loader>();
   const actionData = useActionData<{ error?: string; result?: ImportResult }>();
   const submit = useSubmit();
   const navigation = useNavigation();
@@ -220,7 +219,8 @@ export default function ReviewsImport() {
     <Page>
       <TitleBar title="Import reviews" />
       <BlockStack gap="400">
-        <PhotoSavingCard initial={photos} />
+        {/* Asks for its status again after every import. */}
+        <PhotoSavingCard imported={actionData?.result} />
 
         <Card>
           <BlockStack gap="400">
@@ -306,10 +306,7 @@ export default function ReviewsImport() {
                   `${actionData.result.skippedDuplicateCount} were already imported before. `}
                 {actionData.result.errorCount > 0 &&
                   `${actionData.result.errorCount} rows had errors — see the history below. `}
-                {actionData.result.photosQueued > 0 &&
-                  `${actionData.result.photosQueued} ${
-                    actionData.result.photosQueued === 1 ? "photo was" : "photos were"
-                  } queued to be saved to your Shopify Files.`}
+                {queuedLine(actionData.result.photosQueued)}
               </Banner>
             )}
 

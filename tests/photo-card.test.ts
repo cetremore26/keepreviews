@@ -3,13 +3,17 @@ import {
   FILES_ACCESS_ERROR,
   POLL_FIRST_MS,
   POLL_MAX_MS,
+  appToName,
   askForFilesAccess,
   failedLine,
   nextPollDelay,
+  nextPollIn,
   photoCard,
   photoWarning,
   progressChanged,
+  queuedLine,
   shouldPoll,
+  shouldStartPoll,
 } from "../app/utils/photo-card";
 import type { PhotoProgress } from "../app/services/photo-copy.server";
 
@@ -195,6 +199,21 @@ describe("photoCard problems warning", () => {
   });
 });
 
+describe("appToName", () => {
+  it("names Judge.me and Loox when every photo came from that one app", () => {
+    expect(appToName(["LOOX"])).toBe("Loox");
+    expect(appToName(["JUDGE_ME"])).toBe("Judge.me");
+  });
+
+  it("names nothing for any other app, a mix, or no known source", () => {
+    expect(appToName(["OTHER"])).toBeNull();
+    expect(appToName(["STAMPED"])).toBeNull();
+    expect(appToName(["ALIEXPRESS"])).toBeNull();
+    expect(appToName(["LOOX", "JUDGE_ME"])).toBeNull();
+    expect(appToName([])).toBeNull();
+  });
+});
+
 describe("photoWarning", () => {
   it("names Judge.me and Loox when every unsaved photo came from one of them", () => {
     expect(photoWarning(["LOOX"], 81)).toBe(
@@ -313,11 +332,50 @@ describe("failedLine", () => {
   });
 });
 
+describe("queuedLine", () => {
+  it("says how many photos an import queued, if any", () => {
+    expect(queuedLine(0)).toBeNull();
+    expect(queuedLine(1)).toBe("1 photo was queued to be saved to your Shopify Files.");
+    expect(queuedLine(12)).toBe("12 photos were queued to be saved to your Shopify Files.");
+  });
+});
+
 describe("polling", () => {
   it("polls only while photos are waiting and the page is visible", () => {
     expect(shouldPoll(3, true)).toBe(true);
     expect(shouldPoll(0, true)).toBe(false);
     expect(shouldPoll(3, false)).toBe(false);
+  });
+
+  it("keeps asking until the card has its first status", () => {
+    expect(shouldPoll(null, true)).toBe(true);
+    expect(shouldPoll(null, false)).toBe(false);
+  });
+
+  it("starts no poll while another request is in flight", () => {
+    expect(shouldStartPoll(false)).toBe(true);
+    expect(shouldStartPoll(true)).toBe(false);
+  });
+
+  it("asks at once on mount and after an import, then at the polling pace", () => {
+    const at = (data: Partial<Parameters<typeof nextPollIn>[0]>) =>
+      nextPollIn({ waiting: 3, visible: true, now: false, delay: 9000, ...data });
+
+    // On mount: nothing known yet, asked for now.
+    expect(at({ waiting: null, now: true, delay: null })).toBe(0);
+    // After an import, even when nothing was waiting before it.
+    expect(at({ waiting: 0, now: true })).toBe(0);
+    // A first status that failed is asked for again at the polling pace.
+    expect(at({ waiting: null, delay: 4000 })).toBe(4000);
+    expect(at({ waiting: null, delay: 6000 })).toBe(6000);
+    // Waiting photos are polled at the pace so far, the first one at 4 s.
+    expect(at({})).toBe(9000);
+    expect(at({ delay: null })).toBe(POLL_FIRST_MS);
+    // Nothing waiting, nothing asked for: no more requests.
+    expect(at({ waiting: 0 })).toBeNull();
+    // A hidden page asks for nothing, not even what is due now.
+    expect(at({ visible: false })).toBeNull();
+    expect(at({ visible: false, now: true })).toBeNull();
   });
 
   it("starts at 4 s and backs off by half again up to 30 s while nothing changes", () => {

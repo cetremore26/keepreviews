@@ -27,10 +27,18 @@ const photos = (count: number) => `${count} ${count === 1 ? "photo" : "photos"}`
 const NAMED_APPS = new Set(["JUDGE_ME", "LOOX"]);
 
 /**
+ * The app a warning names, from the sources of the photos it is about: only
+ * when every one of them came from Judge.me or from Loox. null for "your
+ * previous app".
+ */
+export function appToName(sources: readonly string[]): string | null {
+  return sources.length === 1 && NAMED_APPS.has(sources[0]) ? sourceLabel(sources[0]) : null;
+}
+
+/**
  * The warning while photos are waiting, from the sources of the unsaved ones.
- * An app is named only when every unsaved photo came from it. Photos from
- * marketplaces only have no app behind them to uninstall: what matters there
- * is that they are still served from the marketplace's address.
+ * Photos from marketplaces only have no app behind them to uninstall: what
+ * matters there is that they are still served from the marketplace's address.
  */
 export function photoWarning(sources: readonly string[], waiting: number): string | null {
   if (waiting === 0) return null;
@@ -40,10 +48,7 @@ export function photoWarning(sources: readonly string[], waiting: number): strin
       one ? "its" : "their"
     } original address.`;
   }
-  const app =
-    sources.length === 1 && NAMED_APPS.has(sources[0])
-      ? sourceLabel(sources[0])
-      : "your previous app";
+  const app = appToName(sources) ?? "your previous app";
   return `Don't uninstall ${app} yet: ${photos(waiting)} still ${one ? "lives" : "live"} there.`;
 }
 
@@ -64,10 +69,7 @@ export function photoProblemsWarning(
       one ? "its" : "their"
     } original address.`;
   }
-  const app =
-    sources.length === 1 && NAMED_APPS.has(sources[0])
-      ? sourceLabel(sources[0])
-      : "your previous app";
+  const app = appToName(sources) ?? "your previous app";
   return `Don't uninstall ${app} yet: ${photos(recoverable)} couldn't be saved and may still exist only there.`;
 }
 
@@ -150,6 +152,12 @@ export async function askForFilesAccess({
   if (answer.result === "granted-all") await start().catch(() => undefined);
 }
 
+/** What the import's success banner says of the photos it queued. */
+export function queuedLine(queued: number): string | null {
+  if (queued === 0) return null;
+  return `${photos(queued)} ${queued === 1 ? "was" : "were"} queued to be saved to your Shopify Files.`;
+}
+
 /** The line that goes with the "See why" and "Try again" buttons. */
 export function failedLine(failed: number): string | null {
   return failed > 0 ? `${photos(failed)} couldn't be saved.` : null;
@@ -164,8 +172,40 @@ export const POLL_FIRST_MS = 4000;
 export const POLL_MAX_MS = 30000;
 const POLL_BACKOFF = 1.5;
 
-export function shouldPoll(waiting: number, visible: boolean): boolean {
-  return waiting > 0 && visible;
+/** `waiting` is null until the card has its first status: until then it
+ *  keeps asking, so it never stays empty while photos wait. */
+export function shouldPoll(waiting: number | null, visible: boolean): boolean {
+  return (waiting === null || waiting > 0) && visible;
+}
+
+/** Whether the timer may send its poll: never while another status request
+ *  is in flight. It then sends nothing, and the answer in flight schedules
+ *  the next poll. */
+export function shouldStartPoll(inFlight: boolean): boolean {
+  return !inFlight;
+}
+
+/**
+ * How long until the card asks for its status, or null for not at all. `now`
+ * is set on mount and after an import, for an answer at once; otherwise it
+ * polls at the pace `delay` keeps, and only while shouldPoll says so. A
+ * hidden page asks for nothing until it is visible again.
+ */
+export function nextPollIn({
+  waiting,
+  visible,
+  now,
+  delay,
+}: {
+  waiting: number | null;
+  visible: boolean;
+  now: boolean;
+  delay: number | null;
+}): number | null {
+  if (!visible) return null;
+  if (now) return 0;
+  if (!shouldPoll(waiting, visible)) return null;
+  return delay ?? POLL_FIRST_MS;
 }
 
 /** The wait before the next poll, from the last one (null before the first)
