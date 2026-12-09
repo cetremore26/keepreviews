@@ -5,11 +5,17 @@
 -- column and the indexes below, a shop's queue reads only its own rows.
 --
 -- Reviews never move between shops, so the value never changes once set.
+-- The queue of one shop trusts this column, so the database keeps it equal
+-- to the review's shop (see the trigger below).
 --
--- The file runs as one transaction. Adding the column locks the table until
--- the end, so no photo can be inserted between the backfill and NOT NULL.
--- Photo reads (the storefront widget) wait for that too; the table is small
--- enough for it to take well under a second.
+-- The file runs as one transaction. Adding the column takes an ACCESS
+-- EXCLUSIVE lock on "ReviewPhoto" until the end, so no photo can be inserted
+-- between the backfill and NOT NULL. The work itself is short at the table's
+-- size; the real risk is waiting for that lock behind a transaction already
+-- open on the table, such as an import chunk or a plan change (up to 30 s),
+-- while every storefront photo read queues behind the migration. Deploy when
+-- no import is running. No lock_timeout on purpose: a failed migration would
+-- block every later deploy (P3009) until resolved by hand.
 
 -- AlterTable
 ALTER TABLE "ReviewPhoto" ADD COLUMN "shopId" TEXT;
@@ -22,29 +28,41 @@ FROM "Review" r
 WHERE r."id" = p."reviewId"
   AND p."shopId" IS NULL;
 
--- The previous app version keeps inserting photos without a shop while a
--- deploy rolls out; this fills it from the review, the same way the backfill
--- does. It stays afterwards as a safety net: the app passes shopId on every
--- insert, and a value given is kept. A photo of a review that does not exist
--- is refused with the foreign key error the reviewId constraint would give,
--- and with no value in the message.
-CREATE OR REPLACE FUNCTION "ReviewPhoto_fill_shopId"() RETURNS trigger
+-- Keeps every photo's shopId equal to its review's shop, on insert and when
+-- either column is updated:
+--   * no shopId (the previous app version, while a deploy rolls out): it is
+--     filled from the review, the same way the backfill does;
+--   * a different shop: refused, as a check violation. A wrong value would
+--     let one shop's queue copy a photo into another merchant's Files;
+--   * a review that does not exist: refused with the foreign key error the
+--     reviewId constraint would give.
+-- It stays after the deploy: the app passes shopId on every insert, and this
+-- is what makes the column safe to scope by. The messages carry no values.
+-- Other updates (the copy queue's) do not name these columns and do not fire
+-- it.
+CREATE OR REPLACE FUNCTION "ReviewPhoto_shop_from_review"() RETURNS trigger
 LANGUAGE plpgsql AS $$
+DECLARE
+  review_shop TEXT;
 BEGIN
+  SELECT r."shopId" INTO review_shop FROM "Review" r WHERE r."id" = NEW."reviewId";
+  IF review_shop IS NULL THEN
+    RAISE EXCEPTION 'A review photo needs an existing review.'
+      USING ERRCODE = 'foreign_key_violation';
+  END IF;
   IF NEW."shopId" IS NULL THEN
-    SELECT r."shopId" INTO NEW."shopId" FROM "Review" r WHERE r."id" = NEW."reviewId";
-    IF NEW."shopId" IS NULL THEN
-      RAISE EXCEPTION 'A review photo needs an existing review.'
-        USING ERRCODE = 'foreign_key_violation';
-    END IF;
+    NEW."shopId" := review_shop;
+  ELSIF NEW."shopId" <> review_shop THEN
+    RAISE EXCEPTION 'A review photo must belong to its review''s shop.'
+      USING ERRCODE = 'check_violation';
   END IF;
   RETURN NEW;
 END;
 $$;
 
-CREATE TRIGGER "ReviewPhoto_fill_shopId"
-BEFORE INSERT ON "ReviewPhoto"
-FOR EACH ROW EXECUTE FUNCTION "ReviewPhoto_fill_shopId"();
+CREATE TRIGGER "ReviewPhoto_shop_from_review"
+BEFORE INSERT OR UPDATE OF "reviewId", "shopId" ON "ReviewPhoto"
+FOR EACH ROW EXECUTE FUNCTION "ReviewPhoto_shop_from_review"();
 
 -- AlterTable
 ALTER TABLE "ReviewPhoto" ALTER COLUMN "shopId" SET NOT NULL;

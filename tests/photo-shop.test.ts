@@ -25,7 +25,7 @@ const HOUR = 60 * 60 * SECOND;
 const T0 = new Date("2026-12-02T10:00:00.000Z");
 const at = (ms: number) => new Date(T0.getTime() + ms);
 
-const TRIGGER = `"ReviewPhoto_fill_shopId"`;
+const TRIGGER = `"ReviewPhoto_shop_from_review"`;
 const OTHER_DOMAIN = "other.myshopify.com";
 
 let shopId: string;
@@ -67,6 +67,17 @@ async function photo(
     },
   });
   return created.id;
+}
+
+/** The SQLSTATE a statement fails with, or null when it succeeds. */
+async function sqlState(statement: Promise<unknown>): Promise<string | null> {
+  try {
+    await statement;
+    return null;
+  } catch (error) {
+    if (!(error instanceof Prisma.PrismaClientKnownRequestError)) throw error;
+    return String(error.meta?.code);
+  }
 }
 
 class Rollback extends Error {}
@@ -120,7 +131,7 @@ describe("add_review_photo_shop migration", () => {
     await rolledBack(async (tx) => {
       // The schema as the previous migration left it.
       await tx.$executeRawUnsafe(`DROP TRIGGER ${TRIGGER} ON "ReviewPhoto"`);
-      await tx.$executeRawUnsafe(`DROP FUNCTION "ReviewPhoto_fill_shopId"()`);
+      await tx.$executeRawUnsafe(`DROP FUNCTION ${TRIGGER}()`);
       await tx.$executeRawUnsafe(`ALTER TABLE "ReviewPhoto" DROP COLUMN "shopId"`);
 
       // Photos as the previous version of the app wrote them.
@@ -196,6 +207,45 @@ describe("add_review_photo_shop migration", () => {
     expect((error as Prisma.PrismaClientKnownRequestError).meta?.code).toBe("23503");
     expect(String((error as Error).message)).not.toContain(source("1"));
     expect(await db.reviewPhoto.count()).toBe(0);
+  });
+
+  it("refuses a photo whose shop is not its review's", async () => {
+    const theirs = await review(otherShopId);
+
+    const code = await sqlState(db.$executeRaw`
+      INSERT INTO "ReviewPhoto" ("id", "reviewId", "shopId", "url")
+      VALUES ('crossed', ${theirs}, ${shopId}, ${source("1")})`);
+
+    expect(code).toBe("23514");
+    expect(await db.reviewPhoto.count()).toBe(0);
+  });
+
+  it("refuses moving a photo to another shop's review, or to another shop", async () => {
+    const mine = await review(shopId);
+    const theirs = await review(otherShopId);
+    const id = await photo(shopId, mine, "1");
+    const before = await db.reviewPhoto.findUniqueOrThrow({ where: { id } });
+
+    expect(
+      await sqlState(db.$executeRaw`UPDATE "ReviewPhoto" SET "reviewId" = ${theirs} WHERE "id" = ${id}`),
+    ).toBe("23514");
+    expect(
+      await sqlState(db.$executeRaw`UPDATE "ReviewPhoto" SET "shopId" = ${otherShopId} WHERE "id" = ${id}`),
+    ).toBe("23514");
+    expect(await db.reviewPhoto.findUniqueOrThrow({ where: { id } })).toEqual(before);
+  });
+
+  it("lets a photo move to another review of the same shop", async () => {
+    const first = await review(shopId);
+    const second = await review(shopId);
+    const id = await photo(shopId, first, "1");
+
+    await db.$executeRaw`UPDATE "ReviewPhoto" SET "reviewId" = ${second} WHERE "id" = ${id}`;
+
+    expect(await db.reviewPhoto.findUniqueOrThrow({ where: { id } })).toMatchObject({
+      reviewId: second,
+      shopId,
+    });
   });
 });
 

@@ -206,24 +206,20 @@ async function shopsWithPhotosToCopy(now: Date): Promise<Shop[]> {
           AND p."sourceUrl" IS NOT NULL
           AND (p."nextAttemptAt" IS NULL OR p."nextAttemptAt" <= ${now}::timestamp(3))
       ))
-      OR s."id" IN (
-        SELECT r."shopId"
-        FROM "Review" r
-        WHERE r."source" = 'IMPORTED'
-          AND r."id" = ANY(ARRAY(
-            SELECT DISTINCT p."reviewId"
-            FROM "ReviewPhoto" p
-            WHERE p."copyStatus" = 'NONE'
-              AND p."createdAt" >= ${since}::timestamp(3)
-              AND p."sourceUrl" IS NULL
-              AND octet_length(p."url") <= 2048
-              AND NOT EXISTS (
-                SELECT 1
-                FROM "ReviewPhoto" other
-                WHERE other."reviewId" = p."reviewId" AND other."sourceUrl" = p."url"
-              )
-          ))
-      ))
+      OR s."id" = ANY(ARRAY(
+        SELECT DISTINCT p."shopId"
+        FROM "ReviewPhoto" p
+        WHERE p."copyStatus" = 'NONE'
+          AND p."createdAt" >= ${since}::timestamp(3)
+          AND p."sourceUrl" IS NULL
+          AND octet_length(p."url") <= 2048
+          AND (SELECT r."source" FROM "Review" r WHERE r."id" = p."reviewId") = 'IMPORTED'
+          AND NOT EXISTS (
+            SELECT 1
+            FROM "ReviewPhoto" other
+            WHERE other."reviewId" = p."reviewId" AND other."sourceUrl" = p."url"
+          )
+      )))
     ORDER BY s."domain"`;
 }
 

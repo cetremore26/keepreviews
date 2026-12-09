@@ -249,8 +249,9 @@ model ReviewPhoto {
   // Always the review's shop, stored here so the copy queue of one shop
   // reads only its own photos. The app passes it on every insert; a database
   // trigger fills it from the review when an insert leaves it out (the
-  // previous app version, during a deploy). Prisma cannot declare triggers:
-  // see migration 20261209090000_add_review_photo_shop.
+  // previous app version, during a deploy) and refuses any other shop, on
+  // insert and on update. Prisma cannot declare triggers: see migration
+  // 20261209090000_add_review_photo_shop.
   shopId String
   shop   Shop   @relation(fields: [shopId], references: [id], onDelete: Cascade)
 
