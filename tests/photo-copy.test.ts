@@ -60,9 +60,14 @@ async function photo(
   n: number | string,
   data: Partial<Prisma.ReviewPhotoUncheckedCreateInput> = {},
 ) {
+  const { shopId: shop } = await db.review.findUniqueOrThrow({
+    where: { id: reviewId },
+    select: { shopId: true },
+  });
   const created = await db.reviewPhoto.create({
     data: {
       reviewId,
+      shopId: shop,
       url: source(n),
       sourceUrl: source(n),
       copyStatus: "PENDING",
@@ -262,6 +267,7 @@ describe("a copy pass", () => {
     await db.reviewPhoto.createMany({
       data: Array.from({ length: 51 }, (_, i) => ({
         reviewId,
+        shopId,
         url: source(i),
         sourceUrl: source(i),
         copyStatus: "PENDING" as const,
@@ -271,6 +277,7 @@ describe("a copy pass", () => {
     await db.reviewPhoto.createMany({
       data: Array.from({ length: 101 }, (_, i) => ({
         reviewId,
+        shopId,
         url: source(`s${i}`),
         sourceUrl: source(`s${i}`),
         copyStatus: "SUBMITTED" as const,
@@ -324,6 +331,7 @@ describe("a copy pass", () => {
     await db.reviewPhoto.createMany({
       data: Array.from({ length: 51 }, (_, i) => ({
         reviewId,
+        shopId,
         url: source(`n${i}`),
         sourceUrl: source(`n${i}`),
         copyStatus: "PENDING" as const,
@@ -389,6 +397,7 @@ describe("two passes", () => {
     await db.reviewPhoto.createMany({
       data: Array.from({ length: 60 }, (_, i) => ({
         reviewId,
+        shopId,
         url: source(i),
         sourceUrl: source(i),
         copyStatus: "PENDING" as const,
@@ -1649,6 +1658,7 @@ describe("listPhotoFailures", () => {
     await db.reviewPhoto.createMany({
       data: Array.from({ length: count }, (_, i) => ({
         reviewId,
+        shopId,
         url: source(i),
         sourceUrl: source(i),
         copyStatus: "FAILED" as const,

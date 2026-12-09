@@ -46,9 +46,14 @@ async function photo(
   data: Partial<Prisma.ReviewPhotoUncheckedCreateInput> = {},
 ) {
   const url = `https://example.com/photo-${++sequence}.jpg`;
+  const { shopId: shop } = await db.review.findUniqueOrThrow({
+    where: { id: reviewId },
+    select: { shopId: true },
+  });
   const created = await db.reviewPhoto.create({
     data: {
       reviewId,
+      shopId: shop,
       url,
       sourceUrl: url,
       copyStatus,
@@ -400,7 +405,7 @@ describe("the progress route", () => {
       db.reviewPhoto.createMany({
         data: Array.from({ length: count }, () => {
           const url = `https://example.com/photo-${++sequence}.jpg`;
-          return { reviewId: id, url, sourceUrl: url, copyStatus: "FAILED" as const };
+          return { reviewId: id, shopId, url, sourceUrl: url, copyStatus: "FAILED" as const };
         }),
       });
 

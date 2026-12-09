@@ -44,6 +44,7 @@ describe("isPhotoVisible", () => {
 
 describe("photos on the storefront across plan changes", () => {
   let reviewId: string;
+  let shopId: string;
 
   async function addPhoto(data: {
     url: string;
@@ -51,7 +52,7 @@ describe("photos on the storefront across plan changes", () => {
     legacyVisible?: boolean;
     createdAt?: Date;
   }) {
-    return db.reviewPhoto.create({ data: { reviewId, ...data } });
+    return db.reviewPhoto.create({ data: { reviewId, shopId, ...data } });
   }
   const photoUrls = async () => (await widgetFetch(PRODUCT_A.numericId)).reviews[0].photoUrls;
 
@@ -69,6 +70,7 @@ describe("photos on the storefront across plan changes", () => {
       },
     });
     reviewId = review.id;
+    shopId = shop.id;
   }
 
   beforeEach(resetDatabase);
@@ -118,7 +120,12 @@ describe("photos on the storefront across plan changes", () => {
       data: { shopId: other.id, productId: "1", rating: 5, authorName: "Bo", body: "x" },
     });
     const otherPhoto = await db.reviewPhoto.create({
-      data: { reviewId: otherReview.id, url: "https://cdn.example.com/c.jpg", copyStatus: "COPIED" },
+      data: {
+        reviewId: otherReview.id,
+        shopId: other.id,
+        url: "https://cdn.example.com/c.jpg",
+        copyStatus: "COPIED",
+      },
     });
 
     await setShopPlan(SHOP_DOMAIN, "FREE");

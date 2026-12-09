@@ -47,11 +47,10 @@ describe("downgrading a shop with many reviews", () => {
   );
 
   // Right after a big import the planner's statistics still say "almost no
-  // COPIED photos", which used to make the single UPDATE rescan the shop's
-  // reviews for every photo and blow the transaction timeout. The chunks keep
-  // each statement's work bounded even when the planner guesses wrong; the
-  // bound is loose on purpose, well below that timeout and well above the
-  // chunked run on a slow machine.
+  // COPIED photos", which used to make an UPDATE joined to the reviews rescan
+  // the shop's reviews for every photo and blow the transaction timeout. The
+  // photo's own shopId leaves nothing to join; the bound is loose on purpose,
+  // well below that timeout and well above the run on a slow machine.
   it(
     "stays fast when the statistics are stale",
     async () => {

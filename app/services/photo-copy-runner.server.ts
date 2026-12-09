@@ -199,17 +199,13 @@ async function shopsWithPhotosToCopy(now: Date): Promise<Shop[]> {
           AND se."isOnline" = false
           AND 'write_files' = ANY(string_to_array(replace(se."scope", ' ', ''), ','))
       )
-      AND (s."id" IN (
-        SELECT r."shopId"
-        FROM "Review" r
-        WHERE r."id" = ANY(ARRAY(
-          SELECT DISTINCT p."reviewId"
-          FROM "ReviewPhoto" p
-          WHERE p."copyStatus" IN ('PENDING', 'SUBMITTED')
-            AND p."sourceUrl" IS NOT NULL
-            AND (p."nextAttemptAt" IS NULL OR p."nextAttemptAt" <= ${now}::timestamp(3))
-        ))
-      )
+      AND (s."id" = ANY(ARRAY(
+        SELECT DISTINCT p."shopId"
+        FROM "ReviewPhoto" p
+        WHERE p."copyStatus" IN ('PENDING', 'SUBMITTED')
+          AND p."sourceUrl" IS NOT NULL
+          AND (p."nextAttemptAt" IS NULL OR p."nextAttemptAt" <= ${now}::timestamp(3))
+      ))
       OR s."id" IN (
         SELECT r."shopId"
         FROM "Review" r

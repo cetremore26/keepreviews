@@ -66,9 +66,14 @@ async function photo(
   n: number | string,
   data: Partial<Prisma.ReviewPhotoUncheckedCreateInput> = {},
 ) {
+  const { shopId: shop } = await db.review.findUniqueOrThrow({
+    where: { id: reviewId },
+    select: { shopId: true },
+  });
   const created = await db.reviewPhoto.create({
     data: {
       reviewId,
+      shopId: shop,
       url: source(n),
       sourceUrl: source(n),
       copyStatus: "PENDING",
@@ -84,6 +89,7 @@ async function photos(shop: string, count: number) {
   await db.reviewPhoto.createMany({
     data: Array.from({ length: count }, (_, i) => ({
       reviewId,
+      shopId: shop,
       url: source(`${shop}-${i}`),
       sourceUrl: source(`${shop}-${i}`),
       copyStatus: "PENDING" as const,

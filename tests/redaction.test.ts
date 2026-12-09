@@ -53,7 +53,7 @@ async function makeReview(
       authorName: "Sam Buyer",
       authorEmail,
       body: "Lovely shirt",
-      photos: { create: photos },
+      photos: { create: photos.map((photo) => ({ ...photo, shopId })) },
     },
   });
 }

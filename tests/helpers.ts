@@ -149,6 +149,26 @@ export const readQueueImportedPhotosMigration = (): string[] =>
     .map((statement) => statement.trim())
     .filter(Boolean);
 
+/** The photo shop migration, one statement per entry, in file order. Unlike
+ *  the queue migration it holds a function whose body has semicolons of its
+ *  own, so a statement only ends outside a $$ ... $$ body. */
+export const readPhotoShopMigration = (): string[] => {
+  const statements: string[] = [];
+  let current: string[] = [];
+  let inBody = false;
+  for (const line of readMigration("_add_review_photo_shop").split(/\r?\n/)) {
+    if (!inBody && /^\s*--/.test(line)) continue;
+    current.push(line);
+    if ((line.match(/\$\$/g) ?? []).length % 2 === 1) inBody = !inBody;
+    if (!inBody && /;\s*$/.test(line)) {
+      statements.push(current.join("\n").trim().replace(/;$/, ""));
+      current = [];
+    }
+  }
+  if (current.join("").trim()) throw new Error("Unterminated statement in the migration");
+  return statements;
+};
+
 /** Runs a migration's statements one after another. */
 export async function runStatements(statements: string[]) {
   for (const statement of statements) await db.$executeRawUnsafe(statement);

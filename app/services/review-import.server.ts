@@ -671,6 +671,7 @@ export async function importReviewsFromCsv(params: {
 
               return fresh.map((url) => ({
                 reviewId: review.id,
+                shopId: params.shopId,
                 url,
                 sourceUrl: url,
                 copyStatus: "PENDING" as const,
