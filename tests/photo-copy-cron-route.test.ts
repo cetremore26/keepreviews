@@ -1,15 +1,21 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type * as RunnerModule_ from "../app/services/photo-copy-runner.server";
 import { action } from "../app/routes/cron.copy-review-photos";
 
 // The runner stands in for itself here, so the route's own answers can be
 // tested without a database failure to provoke them. describeFailure is the
 // real one: it decides what the route may log.
-const runner = vi.hoisted(() => ({ runAllPhotoCopies: vi.fn() }));
-vi.mock("../app/services/photo-copy-runner.server", async (importOriginal) => ({
-  ...(await importOriginal<Record<string, unknown>>()),
-  runAllPhotoCopies: runner.runAllPhotoCopies,
+const runner = vi.hoisted(() => ({
+  runAllPhotoCopies: vi.fn(),
+  realRun: undefined as unknown as (deadline: Date, deps: object) => Promise<unknown>,
 }));
+vi.mock("../app/services/photo-copy-runner.server", async (importOriginal) => {
+  const original = await importOriginal<RunnerModule>();
+  runner.realRun = original.runAllPhotoCopies;
+  return { ...original, runAllPhotoCopies: runner.runAllPhotoCopies };
+});
 
+type RunnerModule = typeof RunnerModule_;
 const SECRET_URL = "https://example.com/secret-photo.jpg";
 
 const post = (headers: Record<string, string> = {}) =>
@@ -43,6 +49,28 @@ describe("cron route, with the runner standing in", () => {
     expect(runner.runAllPhotoCopies).toHaveBeenCalledTimes(1);
     expect(spies.flatMap((spy) => spy.mock.calls)).toEqual([
       ["Could not run the photo copies: TypeError"],
+    ]);
+  });
+
+  it("logs a failed shop listing once, not again in the route", async () => {
+    vi.stubEnv("CRON_SECRET", "test-cron-secret");
+    const spies = (["log", "info", "warn", "error"] as const).map((name) =>
+      vi.spyOn(console, name).mockImplementation(() => {}),
+    );
+    // The real runner, with a listing that fails.
+    runner.runAllPhotoCopies.mockImplementation((deadline: Date) =>
+      runner.realRun(deadline, {
+        listShops: async () => {
+          throw new TypeError(`no database for ${SECRET_URL}`);
+        },
+      }),
+    );
+
+    const response = await post({ "x-cron-secret": "test-cron-secret" });
+
+    expect(response.status).toBe(500);
+    expect(spies.flatMap((spy) => spy.mock.calls)).toEqual([
+      ["Could not list the shops with photos to copy: TypeError"],
     ]);
   });
 

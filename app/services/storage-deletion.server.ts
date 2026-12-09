@@ -179,18 +179,29 @@ async function deleteFolder(
   if (!isShopDomain(row.shopDomain) || row.prefix !== `${row.shopDomain}/`) {
     return { type: "impossible", reason: "not the shop's own folder" };
   }
+  // Files seen and left alone, which sit at the start of every later listing.
+  let kept = 0;
   for (;;) {
-    const listed = await listObjects(row.prefix, PAGE, { sortBy: "created_at" });
+    const listed = await listObjects(row.prefix, PAGE, {
+      sortBy: "created_at",
+      offset: kept,
+    });
     const files = listed.filter((file) => isFromBefore(file, row));
-    // Oldest first, so a page without an old file means none is left.
-    if (files.length === 0) return { type: "done" };
+    kept += listed.length - files.length;
 
-    const { removed, bytes } = await removeObjects(
-      files.map((file) => file.path),
-    );
-    await releaseBytes(bytes, now());
-    if (removed === 0)
-      return { type: "failed", error: new NothingDeletedError() };
+    if (files.length === 0) {
+      // Oldest first, and a file with no date sorts last (and counts as old),
+      // so a page of new files that is not full means none is left; a full one
+      // may hide an old or undated file behind it: list on from the new ones.
+      if (listed.length < PAGE) return { type: "done" };
+    } else {
+      const { removed, bytes } = await removeObjects(
+        files.map((file) => file.path),
+      );
+      await releaseBytes(bytes, now());
+      if (removed === 0)
+        return { type: "failed", error: new NothingDeletedError() };
+    }
 
     // Between pages, so the lease and the caller's time are respected however
     // big the folder is. The next pass carries on where this one stopped.

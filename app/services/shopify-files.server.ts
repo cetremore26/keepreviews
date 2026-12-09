@@ -11,7 +11,7 @@
 export type AdminClient = {
   graphql: (
     query: string,
-    opts?: { variables?: Record<string, unknown> },
+    opts?: { variables?: Record<string, unknown>; signal?: AbortSignal },
   ) => Promise<Response>;
 };
 
@@ -136,16 +136,27 @@ function filesError(kind: Kind, status?: number): FilesError {
   );
 }
 
-/** One GraphQL call, with every failure turned into a FilesError. */
+/** How long one call to Shopify may take, answer included. Mutable so a test
+ *  need not wait 30 seconds. */
+export const filesCallLimit = { ms: 30_000 };
+
+const TIMEOUT_MESSAGE = "Shopify Files did not answer in time.";
+
+/** One GraphQL call, with every failure turned into a FilesError. A call that
+ *  takes longer than filesCallLimit is a plain FilesError, like any other
+ *  failure that says nothing about the request. */
 async function request(
   admin: AdminClient,
   query: string,
   variables: Record<string, unknown>,
 ): Promise<Record<string, any>> {
+  // Passed to the client, which cuts the answer's body short too.
+  const signal = AbortSignal.timeout(filesCallLimit.ms);
   let response: Response;
   try {
-    response = await admin.graphql(query, { variables });
+    response = await admin.graphql(query, { variables, signal });
   } catch (error) {
+    if (signal.aborted) throw new FilesError(TIMEOUT_MESSAGE);
     // A redirect is how authenticate.admin asks a loader to re-authenticate;
     // wrapping it would break that.
     if (error instanceof Response && error.status >= 300 && error.status < 400) {
@@ -161,6 +172,7 @@ async function request(
   try {
     body = await response.json();
   } catch {
+    if (signal.aborted) throw new FilesError(TIMEOUT_MESSAGE);
     throw filesError(null);
   }
   if (body.errors) throw filesError(kindFromGraphqlErrors(body.errors));

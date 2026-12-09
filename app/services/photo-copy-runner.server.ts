@@ -227,6 +227,10 @@ async function shopsWithPhotosToCopy(now: Date): Promise<Shop[]> {
     ORDER BY s."domain"`;
 }
 
+/** The listing failed and runAllPhotoCopies has already logged it: a caller
+ *  that logs failures should not log this one again. */
+export class ListingFailedError extends Error {}
+
 /** The cron's pass over every shop with photos to copy, until `deadline`.
  *  `shops` is how many had any. */
 export async function runAllPhotoCopies(
@@ -239,7 +243,7 @@ export async function runAllPhotoCopies(
     shops = await resolved.listShops(resolved.now());
   } catch (error) {
     console.error(`Could not list the shops with photos to copy: ${describeFailure(error)}`);
-    throw new Error("Could not list the shops with photos to copy.");
+    throw new ListingFailedError("Could not list the shops with photos to copy.");
   }
   // A shop with a loop of its own in this process is left to it: that loop is
   // already doing the work, and two callers could refresh its token at once.

@@ -17,6 +17,10 @@ const ALLOWED_MIME_TYPES: Record<string, string> = {
   "image/webp": "webp",
 };
 
+/** Mutable so a test need not wait 30 seconds. */
+export const uploadLimit = { ms: 30_000 };
+const TIMEOUT_MESSAGE = "Photo storage did not answer in time.";
+
 export class PhotoUploadError extends Error {}
 
 function parseDataUrl(dataUrl: string): { mime: string; base64: string } {
@@ -51,22 +55,32 @@ async function uploadOne(
   }
 
   const path = `${shopDomain}/${crypto.randomUUID()}.${extension}`;
-  const response = await fetch(
-    `${supabaseUrl}/storage/v1/object/${bucket}/${path}`,
-    {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${serviceRoleKey}`,
-        "Content-Type": mime,
-        "x-upsert": "false",
+  // Covers the answer's body too: a storefront form must not hang on storage.
+  const signal = AbortSignal.timeout(uploadLimit.ms);
+  try {
+    const response = await fetch(
+      `${supabaseUrl}/storage/v1/object/${bucket}/${path}`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${serviceRoleKey}`,
+          "Content-Type": mime,
+          "x-upsert": "false",
+        },
+        body: bytes,
+        signal,
       },
-      body: bytes,
-    },
-  );
+    );
 
-  if (!response.ok) {
-    const text = await response.text();
-    throw new PhotoUploadError(`Upload failed (${response.status}): ${text}`);
+    if (!response.ok) {
+      const text = await response.text();
+      throw new PhotoUploadError(`Upload failed (${response.status}): ${text}`);
+    }
+  } catch (error) {
+    if (signal.aborted && !(error instanceof PhotoUploadError)) {
+      throw new PhotoUploadError(TIMEOUT_MESSAGE);
+    }
+    throw error;
   }
 
   return {

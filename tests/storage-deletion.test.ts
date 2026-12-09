@@ -25,6 +25,7 @@ const DAY = 24 * HOUR;
 const T0 = new Date("2026-12-03T10:00:00.000Z");
 const at = (ms: number) => new Date(T0.getTime() + ms);
 
+const PAGE_SIZE = 1000;
 const SHOP = "shop-a.myshopify.com";
 const OTHER = "shop-b.myshopify.com";
 const STORAGE = "https://storage.example.com";
@@ -287,6 +288,22 @@ describe("a shop's folder", () => {
       `${SHOP}/new-00000.jpg`,
       `${SHOP}/new-00001.jpg`,
     ]);
+    expect((await row(id)).doneAt).toEqual(T0);
+  });
+
+  it("keeps listing past a full page of new files, and deletes an undated file behind them", async () => {
+    // A full page holding only new files does not end the row: Storage sorts a
+    // file with no date after every dated one, and that one counts as old.
+    storage.fill(SHOP, PAGE_SIZE, 10, at(-MINUTE), "new");
+    storage.fill(SHOP, 1, 10, at(-2 * DAY), "undated");
+    storage.undated.add(`${SHOP}/undated-00000.jpg`);
+    const id = await deletion({ createdAt: at(-HOUR) });
+
+    expect(await run()).toEqual({ done: 1, waiting: 0 });
+
+    expect(storage.files.has(`${SHOP}/undated-00000.jpg`)).toBe(false);
+    expect(storage.countIn(SHOP)).toBe(PAGE_SIZE);
+    expect(storage.removeBatches).toEqual([[`${SHOP}/undated-00000.jpg`]]);
     expect((await row(id)).doneAt).toEqual(T0);
   });
 

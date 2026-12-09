@@ -139,7 +139,10 @@ export type ListedObject = { path: string; size: number; createdAt: Date | null 
 export async function listObjects(
   prefix: string,
   limit: number = DEFAULT_LIST_LIMIT,
-  { sortBy = "name" }: { sortBy?: "name" | "created_at" } = {},
+  {
+    sortBy = "name",
+    offset = 0,
+  }: { sortBy?: "name" | "created_at"; offset?: number } = {},
 ): Promise<ListedObject[]> {
   if (!prefix.endsWith("/") || isUnsafe(prefix)) {
     throw new Error("Invalid storage prefix.");
@@ -151,7 +154,7 @@ export async function listObjects(
     {
       prefix,
       limit,
-      offset: 0,
+      offset,
       sortBy: { column: sortBy, order: "asc" },
     },
   );
