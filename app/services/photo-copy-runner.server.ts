@@ -3,6 +3,9 @@ import db from "../db.server";
 import { ADOPTION_WINDOW, copyPhotosForShop } from "./photo-copy.server";
 import type { AdminClient } from "./shopify-files.server";
 import { describeFailure } from "../utils/safe-log.server";
+// Types only: erased at build, so the runner still loads these lazily below.
+import type * as ShopifyServer from "../shopify.server";
+import type * as ShopifyRemixServer from "@shopify/shopify-app-remix/server";
 
 /**
  * Who runs the photo copies, and when. Two ways in, both safe to overlap
@@ -57,7 +60,7 @@ export function offlineAdmin(domain: string): Promise<AdminClient | null> {
 }
 
 let shopifyModules:
-  | Promise<[typeof import("../shopify.server"), typeof import("@shopify/shopify-app-remix/server")]>
+  | Promise<[typeof ShopifyServer, typeof ShopifyRemixServer]>
   | undefined;
 
 /** Imported here so that loading the runner does not load the app's Shopify
