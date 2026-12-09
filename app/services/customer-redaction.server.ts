@@ -37,9 +37,12 @@ export async function redactShop(shopDomain: string): Promise<void> {
         // The folder's deletion only takes files created before its row, and
         // the shop may have reinstalled and uploaded since that row was
         // written: it now covers them too. Its 7-day warning starts again.
+        // It is also due at once, which moves it off the lease a running pass
+        // holds: that pass, with the old cutoff, can no longer close it.
+        const now = new Date();
         await tx.storageDeletion.update({
           where: { id: pending.id },
-          data: { createdAt: new Date() },
+          data: { createdAt: now, nextAttemptAt: now },
         });
       } else {
         await tx.storageDeletion.create({

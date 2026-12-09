@@ -8,6 +8,7 @@ import {
 } from "./photo-copy.server";
 import { startPhotoCopies } from "./photo-copy-runner.server";
 import { photoCard, type PhotoCard } from "../utils/photo-card";
+import { isReauthResponse } from "../utils/safe-log.server";
 
 /**
  * Where a shop's imported photos stand, for the card on the import page, and
@@ -45,7 +46,7 @@ export async function readFilesGrant(scopes: ScopesApi): Promise<boolean | null>
     return granted.includes("write_files");
   } catch (error) {
     // The library's way of sending the merchant through auth again.
-    if (error instanceof Response && error.status >= 300 && error.status < 400) throw error;
+    if (isReauthResponse(error)) throw error;
     const name = error instanceof Error ? error.constructor.name : typeof error;
     console.error(`Could not read the shop's Files permission: ${name}`);
     return null;

@@ -56,4 +56,24 @@ describe("syncPlanOrKeep", () => {
     await expect(syncPlanOrKeep("a.myshopify.com", billing, fallback)).rejects.toBe(redirect);
     expect(logged).not.toHaveBeenCalled();
   });
+
+  it("rethrows a 401 that carries the reauthorize header untouched", async () => {
+    const reauth = new Response(null, {
+      status: 401,
+      headers: { "X-Shopify-API-Request-Failure-Reauthorize-Url": "/auth/session-token" },
+    });
+    sync.mockRejectedValue(reauth);
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    await expect(syncPlanOrKeep("a.myshopify.com", billing, fallback)).rejects.toBe(reauth);
+    expect(logged).not.toHaveBeenCalled();
+  });
+
+  it("still handles a 401 without the header: logged, stored shop kept", async () => {
+    sync.mockRejectedValue(new Response(null, { status: 401 }));
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    await expect(syncPlanOrKeep("a.myshopify.com", billing, fallback)).resolves.toBe(fallback);
+    expect(logged).toHaveBeenCalledTimes(1);
+  });
 });

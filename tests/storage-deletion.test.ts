@@ -311,6 +311,30 @@ describe("a shop's folder", () => {
     expect(storage.countIn(SHOP)).toBe(0);
   });
 
+  it("does not let a pass already running close a row that a second redaction has reused", async () => {
+    const real = Date.now();
+    const first = await deletion({
+      createdAt: new Date(real - 3 * DAY),
+      nextAttemptAt: new Date(real - MINUTE),
+    });
+    storage.fill(SHOP, 1, 10, new Date(real - 4 * DAY), "old");
+    storage.fill(SHOP, 1, 10, new Date(real - DAY), "between");
+    // The pass holds the lease with the old cutoff when the second redaction
+    // arrives.
+    storage.control.onList = async (call) => {
+      if (call === 1) await redactShop(SHOP);
+    };
+
+    clock = new Date(real);
+    expect(await run()).toEqual({ done: 0, waiting: 1 });
+    expect((await row(first)).doneAt).toBeNull();
+    expect(storage.countIn(SHOP)).toBe(1);
+
+    clock = new Date(Date.now() + MINUTE);
+    expect(await run()).toEqual({ done: 1, waiting: 0 });
+    expect(storage.countIn(SHOP)).toBe(0);
+  });
+
   it("keeps what is left after a failure, waits a minute, and finishes on the next pass", async () => {
     storage.fill(SHOP, 2500);
     storage.control.failRemove.add(2);

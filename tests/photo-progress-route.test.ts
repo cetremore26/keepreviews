@@ -280,6 +280,31 @@ describe("readFilesGrant", () => {
       }),
     ).rejects.toBe(redirect);
   });
+
+  it("lets a 401 with the reauthorize header through, untouched", async () => {
+    const reauth = new Response(null, {
+      status: 401,
+      headers: { "X-Shopify-API-Request-Failure-Reauthorize-Url": "/auth/session-token" },
+    });
+    await expect(
+      readFilesGrant({
+        query: async () => {
+          throw reauth;
+        },
+      }),
+    ).rejects.toBe(reauth);
+  });
+
+  it("still answers null for a 401 without the header", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(
+      await readFilesGrant({
+        query: async () => {
+          throw new Response(null, { status: 401 });
+        },
+      }),
+    ).toBeNull();
+  });
 });
 
 describe("the progress route", () => {
