@@ -112,20 +112,24 @@ export async function resetDatabase() {
  */
 export async function leaveHonestStatistics() {
   await resetDatabase();
-  const shop = await db.shop.create({ data: { domain: "statistics.myshopify.com" } });
-  await db.$executeRawUnsafe(
-    `INSERT INTO "Review" ("id","shopId","productId","rating","authorName","body","updatedAt")
-     SELECT 'stat'||g, '${shop.id}', '1', 5, 'Ana', 'x', now() FROM generate_series(1,50) g`,
-  );
-  await db.$executeRawUnsafe(
-    `INSERT INTO "ReviewPhoto" ("id","reviewId","url","copyStatus")
-     SELECT 'sp'||g, 'stat'||g, 'https://cdn.example.com/stat'||g,
-            (ARRAY['NONE','PENDING','SUBMITTED','COPIED','FAILED'])[1 + g % 5]::"PhotoCopyStatus"
-     FROM generate_series(1,50) g`,
-  );
-  await db.$executeRawUnsafe(`ANALYZE "Review"`);
-  await db.$executeRawUnsafe(`ANALYZE "ReviewPhoto"`);
-  await resetDatabase();
+  try {
+    const shop = await db.shop.create({ data: { domain: "statistics.myshopify.com" } });
+    await db.$executeRawUnsafe(
+      `INSERT INTO "Review" ("id","shopId","productId","rating","authorName","body","updatedAt")
+       SELECT 'stat'||g, '${shop.id}', '1', 5, 'Ana', 'x', now() FROM generate_series(1,50) g`,
+    );
+    await db.$executeRawUnsafe(
+      `INSERT INTO "ReviewPhoto" ("id","reviewId","url","copyStatus")
+       SELECT 'sp'||g, 'stat'||g, 'https://cdn.example.com/stat'||g,
+              (ARRAY['NONE','PENDING','SUBMITTED','COPIED','FAILED'])[1 + g % 5]::"PhotoCopyStatus"
+       FROM generate_series(1,50) g`,
+    );
+    await db.$executeRawUnsafe(`ANALYZE "Review"`);
+    await db.$executeRawUnsafe(`ANALYZE "ReviewPhoto"`);
+  } finally {
+    // Even if a statement above failed, the sample rows must not stay behind.
+    await resetDatabase();
+  }
 }
 
 /** The SQL of a migration under test, read from the repo so the test runs the

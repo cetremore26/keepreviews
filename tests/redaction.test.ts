@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import db from "../app/db.server";
 import {
   redactCustomer,
@@ -21,6 +21,11 @@ beforeEach(async () => {
   vi.stubEnv("SUPABASE_STORAGE_BUCKET", "");
   fetchMock = vi.fn(async () => new Response("{}"));
   vi.stubGlobal("fetch", fetchMock);
+});
+
+afterAll(async () => {
+  await resetDatabase();
+  await db.$disconnect();
 });
 
 afterEach(() => {

@@ -1,5 +1,6 @@
 import type { Prisma } from "@prisma/client";
 import {
+  afterAll,
   afterEach,
   beforeEach,
   describe,
@@ -62,6 +63,9 @@ function fakeStorage() {
     removeNothing: false,
     onList: undefined as undefined | ((call: number) => void | Promise<void>),
   };
+  /** Folder placeholders Storage lists, id null, ahead of every file and
+   *  counted by limit and offset together with the files. */
+  const folders: string[] = [];
   const listed: string[] = [];
   const removeBatches: string[][] = [];
 
@@ -86,7 +90,6 @@ function fakeStorage() {
               ? sortTime(`${body.prefix}${a}`) - sortTime(`${body.prefix}${b}`) || 0
               : 0,
           )
-          .slice(body.offset, body.offset + body.limit)
           .map((name, i) => ({
             name,
             id: `object-${i}`,
@@ -95,7 +98,11 @@ function fakeStorage() {
               : { created_at: createdAt(`${body.prefix}${name}`).toISOString() }),
             metadata: { size: files.get(`${body.prefix}${name}`) },
           }));
-        return Response.json(page);
+        const rows = [
+          ...folders.map((name) => ({ name, id: null, metadata: null })),
+          ...page,
+        ];
+        return Response.json(rows.slice(body.offset, body.offset + body.limit));
       }
       if (
         url === `${STORAGE}/storage/v1/object/review-photos` &&
@@ -124,6 +131,7 @@ function fakeStorage() {
     created,
     undated,
     control,
+    folders,
     listed,
     removeBatches,
     /** Puts `count` files of `size` bytes in the shop's folder, named
@@ -164,6 +172,12 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
+});
+
+afterAll(async () => {
+  await resetDatabase();
+  await db.storageUsage.deleteMany();
+  await db.$disconnect();
 });
 
 async function deletion(
@@ -304,6 +318,23 @@ describe("a shop's folder", () => {
     expect(storage.files.has(`${SHOP}/undated-00000.jpg`)).toBe(false);
     expect(storage.countIn(SHOP)).toBe(PAGE_SIZE);
     expect(storage.removeBatches).toEqual([[`${SHOP}/undated-00000.jpg`]]);
+    expect((await row(id)).doneAt).toEqual(T0);
+  });
+
+  it("counts folder rows in a full page, so an undated file behind new ones is still deleted", async () => {
+    // Storage lists folder placeholders first and applies limit and offset to
+    // them together with the files: 2 folders and 998 new files make a full
+    // page of 1000 entries, though only 998 are files.
+    storage.folders.push("sub-a", "sub-b");
+    storage.fill(SHOP, PAGE_SIZE, 10, at(-MINUTE), "new");
+    storage.fill(SHOP, 1, 10, at(-2 * DAY), "undated");
+    storage.undated.add(`${SHOP}/undated-00000.jpg`);
+    const id = await deletion({ createdAt: at(-HOUR) });
+
+    expect(await run()).toEqual({ done: 1, waiting: 0 });
+
+    expect(storage.files.has(`${SHOP}/undated-00000.jpg`)).toBe(false);
+    expect(storage.countIn(SHOP)).toBe(PAGE_SIZE);
     expect((await row(id)).doneAt).toEqual(T0);
   });
 

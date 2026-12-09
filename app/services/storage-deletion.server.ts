@@ -167,10 +167,22 @@ function isFromBefore(file: { createdAt: Date | null }, row: Claimed): boolean {
   );
 }
 
-/** Deletes the shop's folder a page at a time, the oldest files first: what
- *  was deleted no longer lists, so the listing always starts at the
- *  beginning. Done when it is empty, or holds only files from after the
- *  deletion was asked for: a shop that reinstalled keeps its new photos. */
+/** Deletes the shop's folder a page at a time, the oldest files first. Done
+ *  when it is empty, or holds only files from after the deletion was asked
+ *  for: a shop that reinstalled keeps its new photos.
+ *
+ *  What was deleted no longer lists, but what was left alone (new files, and
+ *  Storage's folder rows) still sits at the start of the listing, so each page
+ *  is asked for past `kept` entries. Both the "page was short" test and
+ *  `kept` count raw entries, folder rows included, as Storage applies the
+ *  page size and offset to them too.
+ *
+ *  Limits: `kept` is not stored, so every pass restarts at offset 0 and pages
+ *  past the new files again; a very large folder of new files may need more
+ *  than one run to get past them. And if removeObjects removes only some of
+ *  the files it was given, the ones it missed still sit at the start of the
+ *  listing but are not in `kept`, so the offset runs past them: they are
+ *  skipped for the rest of this pass, and a later pass lists them again. */
 async function deleteFolder(
   row: Claimed,
   now: () => Date,
@@ -179,21 +191,21 @@ async function deleteFolder(
   if (!isShopDomain(row.shopDomain) || row.prefix !== `${row.shopDomain}/`) {
     return { type: "impossible", reason: "not the shop's own folder" };
   }
-  // Files seen and left alone, which sit at the start of every later listing.
+  // Entries seen and left alone, which sit at the start of every later listing.
   let kept = 0;
   for (;;) {
-    const listed = await listObjects(row.prefix, PAGE, {
+    const { files: listed, entries } = await listObjects(row.prefix, PAGE, {
       sortBy: "created_at",
       offset: kept,
     });
     const files = listed.filter((file) => isFromBefore(file, row));
-    kept += listed.length - files.length;
+    kept += entries - files.length;
 
     if (files.length === 0) {
       // Oldest first, and a file with no date sorts last (and counts as old),
       // so a page of new files that is not full means none is left; a full one
       // may hide an old or undated file behind it: list on from the new ones.
-      if (listed.length < PAGE) return { type: "done" };
+      if (entries < PAGE) return { type: "done" };
     } else {
       const { removed, bytes } = await removeObjects(
         files.map((file) => file.path),
@@ -204,7 +216,8 @@ async function deleteFolder(
     }
 
     // Between pages, so the lease and the caller's time are respected however
-    // big the folder is. The next pass carries on where this one stopped.
+    // big the folder is. Files deleted so far stay deleted for the next pass,
+    // but the skip over new files starts again from offset 0.
     const current = now();
     if (current >= stopAt) return { type: "paused", until: current };
   }

@@ -103,10 +103,13 @@ describe("listObjects", () => {
       ]),
     );
     const result = await listObjects(`${SHOP}/`, 500);
-    expect(result).toEqual([
-      { path: `${SHOP}/a.jpg`, size: 100, createdAt: null },
-      { path: `${SHOP}/b.png`, size: 250, createdAt: null },
-    ]);
+    expect(result).toEqual({
+      files: [
+        { path: `${SHOP}/a.jpg`, size: 100, createdAt: null },
+        { path: `${SHOP}/b.png`, size: 250, createdAt: null },
+      ],
+      entries: 2,
+    });
     expect(calls).toHaveLength(1);
     expect(calls[0].url).toBe(`${BASE}/storage/v1/object/list/review-photos`);
     expect(calls[0].init.method).toBe("POST");
@@ -127,7 +130,11 @@ describe("listObjects", () => {
       ]),
     );
     const result = await listObjects(`${SHOP}/`);
-    expect(result).toEqual([{ path: `${SHOP}/c.webp`, size: 0, createdAt: null }]);
+    // The folder row is skipped, but still counts among the entries.
+    expect(result).toEqual({
+      files: [{ path: `${SHOP}/c.webp`, size: 0, createdAt: null }],
+      entries: 2,
+    });
     expect(JSON.parse(calls[0].init.body as string).limit).toBe(1000);
   });
 
@@ -141,7 +148,7 @@ describe("listObjects", () => {
       ]),
     );
     const result = await listObjects(`${SHOP}/`, 10, { sortBy: "created_at" });
-    expect(result).toEqual([
+    expect(result.files).toEqual([
       {
         path: `${SHOP}/a.jpg`,
         size: 0,

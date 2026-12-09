@@ -28,15 +28,6 @@ import {
 
 const PROGRESS_URL = "/app/reviews/import/photos";
 
-const VISUALLY_HIDDEN = {
-  position: "absolute",
-  width: 1,
-  height: 1,
-  overflow: "hidden",
-  clip: "rect(0 0 0 0)",
-  whiteSpace: "nowrap",
-} as const;
-
 const RETRY_ERROR = "Couldn't retry the photos. Please try again in a moment.";
 
 // Plain fetch rather than a Remix fetcher: a fetcher whose request fails
@@ -269,8 +260,10 @@ export function PhotoSavingCard({ imported }: { imported?: { photosQueued: numbe
   // not shown says nothing.
   const shownCard = status !== null && cardShown(status.card.kind, stale);
   const liveRegion = (
-    <div style={VISUALLY_HIDDEN} role="status" aria-live="polite">
-      {status && shownCard ? milestoneText(status.card.kind) : ""}
+    <div role="status" aria-live="polite">
+      <Text as="span" visuallyHidden>
+        {status && shownCard ? milestoneText(status.card.kind) : ""}
+      </Text>
     </div>
   );
   if (!status || !shownCard) return liveRegion;

@@ -134,8 +134,13 @@ export type ListedObject = { path: string; size: number; createdAt: Date | null 
 
 /** One page of the files directly under `prefix` (a folder, ending in "/"),
  *  as full paths with their sizes and when each was created, by name or the
- *  oldest first. Folders are skipped. The caller deletes what it got and
- *  lists again until the page comes back empty. */
+ *  oldest first. Folders are skipped, but `entries` counts every row Storage
+ *  sent, folders included: Storage lists its folder rows first and applies
+ *  `limit` and `offset` to folders and files together, so only `entries`, not
+ *  `files.length`, says whether the page was full and how far an offset has
+ *  moved. A caller that deletes what it got lists again from `offset` 0 until
+ *  a page holds no files; one that leaves files alone must add `entries` for
+ *  them (and for the folders) to its offset. */
 export async function listObjects(
   prefix: string,
   limit: number = DEFAULT_LIST_LIMIT,
@@ -143,7 +148,7 @@ export async function listObjects(
     sortBy = "name",
     offset = 0,
   }: { sortBy?: "name" | "created_at"; offset?: number } = {},
-): Promise<ListedObject[]> {
+): Promise<{ files: ListedObject[]; entries: number }> {
   if (!prefix.endsWith("/") || isUnsafe(prefix)) {
     throw new Error("Invalid storage prefix.");
   }
@@ -169,7 +174,7 @@ export async function listObjects(
       createdAt: createdAtOf(item),
     });
   }
-  return files;
+  return { files, entries: data.length };
 }
 
 /** Deletes up to 1,000 paths in one call and reports what Storage says it
