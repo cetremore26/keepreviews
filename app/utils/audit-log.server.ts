@@ -1,4 +1,5 @@
 import db from "../db.server";
+import { describeFailure } from "./safe-log.server";
 
 /**
  * Records an access to, or change of, personal data — answers "do you log
@@ -23,6 +24,6 @@ export function logAudit(params: {
       },
     })
     .catch((error) => {
-      console.error("Failed to write audit log:", error);
+      console.error(`Failed to write audit log: ${describeFailure(error)}`);
     });
 }

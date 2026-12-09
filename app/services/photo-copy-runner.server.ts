@@ -98,8 +98,6 @@ function resolve(deps: RunnerDeps) {
   };
 }
 
-export { describeFailure };
-
 function logFailure(domain: string, error: unknown) {
   console.error(`Photo copies for ${domain} stopped: ${describeFailure(error)}`);
 }

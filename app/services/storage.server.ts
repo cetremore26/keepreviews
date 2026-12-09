@@ -106,7 +106,7 @@ async function uploadOne(
  *  never replaces the error that made the upload useless. Callers on a
  *  storefront request do not await it: a Storage that hangs would otherwise
  *  hold the shopper for another call limit. */
-export async function discardUploadedPhotos(paths: string[]): Promise<void> {
+async function discardUploadedPhotos(paths: string[]): Promise<void> {
   if (paths.length === 0) return;
   try {
     await removeObjects(paths);
@@ -123,13 +123,16 @@ export async function discardUploadedPhotos(paths: string[]): Promise<void> {
  *  run before the server finishes that COMMIT, see no rows and remove photos
  *  the stored review then points to. */
 export async function discardUnreferencedPhotos(
+  shopId: string,
   photos: UploadedPhotos,
 ): Promise<void> {
   if (photos.paths.length === 0) return;
   let referenced: Set<string>;
   try {
     const rows = await db.reviewPhoto.findMany({
-      where: { url: { in: photos.urls } },
+      // The shop first, so the lookup uses the shopId index instead of
+      // reading every shop's photos.
+      where: { shopId, url: { in: photos.urls } },
       select: { url: true },
     });
     referenced = new Set(rows.map((row) => row.url));
@@ -174,7 +177,7 @@ export type UploadedPhotos = {
  *
  *  If one fails, the ones already uploaded are removed before it throws. If
  *  all succeed, the caller owns them: it must call recordPhotoBytes once the
- *  review is stored, or discardUploadedPhotos if it is not. */
+ *  review is stored, or discardUnreferencedPhotos if it is not. */
 export async function uploadReviewPhotos(
   dataUrls: string[],
   shopDomain: string,

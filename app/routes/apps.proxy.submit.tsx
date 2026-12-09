@@ -127,7 +127,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     // The review was probably not saved, but may have been (a connection lost
     // after COMMIT): only photos no review uses are removed, and in the
     // background, so a slow Storage does not hold the shopper.
-    if (photos) void discardUnreferencedPhotos(photos);
+    if (photos) void discardUnreferencedPhotos(shop.id, photos);
     if (error instanceof ReviewValidationError) {
       return json({ error: error.message }, { status: 400 });
     }

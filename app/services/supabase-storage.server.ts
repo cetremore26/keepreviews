@@ -9,7 +9,6 @@
  */
 
 const MAX_REMOVE_PATHS = 1000;
-const DEFAULT_LIST_LIMIT = 1000;
 /** How long a call may take, answer included. A call that hangs would hold
  *  the deletion's lease, and the cron's request, for as long as it hangs. */
 const CALL_TIMEOUT = 30_000;
@@ -143,11 +142,11 @@ export type ListedObject = { path: string; size: number; createdAt: Date | null 
  *  them (and for the folders) to its offset. */
 export async function listObjects(
   prefix: string,
-  limit: number = DEFAULT_LIST_LIMIT,
+  limit: number,
   {
-    sortBy = "name",
+    sortBy,
     offset = 0,
-  }: { sortBy?: "name" | "created_at"; offset?: number } = {},
+  }: { sortBy: "name" | "created_at"; offset?: number },
 ): Promise<{ files: ListedObject[]; entries: number }> {
   if (!prefix.endsWith("/") || isUnsafe(prefix)) {
     throw new Error("Invalid storage prefix.");

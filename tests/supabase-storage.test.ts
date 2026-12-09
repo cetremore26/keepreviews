@@ -102,7 +102,7 @@ describe("listObjects", () => {
         { name: "b.png", id: "2", metadata: { size: 250 } },
       ]),
     );
-    const result = await listObjects(`${SHOP}/`, 500);
+    const result = await listObjects(`${SHOP}/`, 500, { sortBy: "name" });
     expect(result).toEqual({
       files: [
         { path: `${SHOP}/a.jpg`, size: 100, createdAt: null },
@@ -122,14 +122,14 @@ describe("listObjects", () => {
     });
   });
 
-  it("defaults to 1000 and skips folders, tolerating missing sizes", async () => {
+  it("skips folders, tolerating missing sizes", async () => {
     mockFetch(() =>
       json([
         { name: "sub", id: null, metadata: null },
         { name: "c.webp", id: "3" },
       ]),
     );
-    const result = await listObjects(`${SHOP}/`);
+    const result = await listObjects(`${SHOP}/`, 1000, { sortBy: "name" });
     // The folder row is skipped, but still counts among the entries.
     expect(result).toEqual({
       files: [{ path: `${SHOP}/c.webp`, size: 0, createdAt: null }],
@@ -167,7 +167,7 @@ describe("listObjects", () => {
   it("uses the configured bucket", async () => {
     vi.stubEnv("SUPABASE_STORAGE_BUCKET", "custom");
     mockFetch(() => json([]));
-    await listObjects(`${SHOP}/`);
+    await listObjects(`${SHOP}/`, 1000, { sortBy: "name" });
     expect(calls[0].url).toBe(`${BASE}/storage/v1/object/list/custom`);
   });
 
@@ -184,7 +184,7 @@ describe("listObjects", () => {
     "//",
   ])("rejects the prefix %j without calling the network", async (prefix) => {
     mockFetch(() => json([]));
-    await expect(listObjects(prefix)).rejects.toThrow(
+    await expect(listObjects(prefix, 1000, { sortBy: "name" })).rejects.toThrow(
       "Invalid storage prefix.",
     );
     expect(calls).toHaveLength(0);
@@ -254,7 +254,7 @@ describe("removeObjects", () => {
 describe("failures", () => {
   const host = "proj.example.com";
   const operations: [string, () => Promise<unknown>][] = [
-    ["listObjects", () => listObjects(`${SHOP}/`)],
+    ["listObjects", () => listObjects(`${SHOP}/`, 1000, { sortBy: "name" })],
     ["removeObjects", () => removeObjects([`${SHOP}/a.jpg`])],
   ];
 

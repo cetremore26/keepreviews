@@ -324,18 +324,11 @@ async function record(
             RETRY_WAITS[Math.min(row.attempts, RETRY_WAITS.length - 1)],
           ),
         };
-  const stuck = now.getTime() - row.createdAt.getTime() > STUCK_AFTER;
-  const warn =
-    stuck &&
-    (!row.lastWarnedAt ||
-      now.getTime() - row.lastWarnedAt.getTime() >= WARN_EVERY);
-  if (warn) data.lastWarnedAt = now;
 
   if (!(await settle(row, lease, data))) return false;
   if (outcome.type === "failed") {
     console.error(`${label} failed: ${describeFailure(outcome.error)}`);
   }
-  if (warn) console.warn(`${label} has not finished after 7 days.`);
   return false;
 }
 

@@ -358,6 +358,37 @@ describe("the storefront submit route with photos", () => {
     expect(await db.reviewPhoto.count()).toBe(1);
   });
 
+  it("looks only at the submitting shop's photos, not other shops'", async () => {
+    const storage = fakeUploads();
+    // Another shop's review happens to use the same URL; it must not decide
+    // what this shop's cleanup keeps (nor be read by it).
+    failAfterCommit(async () => {
+      const other = await db.shop.create({ data: { domain: "other.myshopify.com" } });
+      await db.reviewPhoto.deleteMany();
+      await db.review.deleteMany();
+      const review = await db.review.create({
+        data: {
+          shopId: other.id,
+          productId: "1",
+          rating: 5,
+          authorName: "Ben",
+          body: "x",
+        },
+      });
+      await db.reviewPhoto.create({
+        data: {
+          reviewId: review.id,
+          shopId: other.id,
+          url: `${STORAGE}/storage/v1/object/public/review-photos/${storage.uploaded[0]}`,
+        },
+      });
+    });
+
+    await expect(submit(review())).rejects.toThrow("connection lost");
+
+    await vi.waitFor(() => expect(storage.deleted).toEqual([storage.uploaded]));
+  });
+
   it("removes nothing when it cannot tell which photos are in use", async () => {
     const storage = fakeUploads();
     failAfterCommit();

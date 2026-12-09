@@ -2,10 +2,10 @@ import { Prisma } from "@prisma/client";
 import { SessionNotFoundError } from "@shopify/shopify-app-remix/server";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import db from "../app/db.server";
+import { describeFailure } from "../app/utils/safe-log.server";
 import { action as cronAction } from "../app/routes/cron.copy-review-photos";
 import { action as scopesUpdateAction } from "../app/routes/webhooks.app.scopes_update";
 import {
-  describeFailure,
   offlineAdmin,
   runAllPhotoCopies,
   runPhotoCopies,
