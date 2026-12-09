@@ -21,6 +21,8 @@ function fakeUploads() {
     failDelete: false,
   };
   const uploaded: string[] = [];
+  /** Every path an upload was started for, answered or not. */
+  const attempted: string[] = [];
   const deleted: string[][] = [];
   let uploads = 0;
   vi.stubGlobal(
@@ -32,6 +34,7 @@ function fakeUploads() {
         return Response.json([]);
       }
       uploads += 1;
+      attempted.push(url.slice(`${STORAGE}/storage/v1/object/review-photos/`.length));
       if (control.hang.has(uploads)) {
         return new Promise<Response>((_, reject) =>
           init.signal?.addEventListener("abort", () => reject(init.signal?.reason)),
@@ -43,7 +46,7 @@ function fakeUploads() {
       return new Response("{}");
     }),
   );
-  return { control, uploaded, deleted };
+  return { control, uploaded, attempted, deleted };
 }
 
 let errorSpy: ReturnType<typeof vi.spyOn>;
@@ -126,14 +129,40 @@ describe("uploadReviewPhotos", () => {
 
     expect(error).toBeInstanceOf(PhotoUploadError);
     expect(storage.uploaded).toHaveLength(2);
-    expect(storage.deleted).toEqual([storage.uploaded]);
+    // Those two, and the one that was refused, which may still have landed.
+    expect(storage.attempted).toHaveLength(3);
+    expect(storage.deleted).toEqual([storage.attempted]);
   });
 
-  it("removes nothing when the first photo fails", async () => {
+  it("removes the photo in flight when the deadline passes", async () => {
+    const storage = fakeUploads();
+    storage.control.hang.add(2);
+    uploadLimit.ms = 100;
+
+    await expect(
+      uploadReviewPhotos([dataUrl("a"), dataUrl("b"), dataUrl("c")], SHOP_DOMAIN),
+    ).rejects.toThrow("Photo storage did not answer in time.");
+
+    expect(storage.attempted).toHaveLength(2);
+    expect(storage.deleted).toEqual([storage.attempted]);
+  });
+
+  it("removes the one photo that was refused, since it may have landed", async () => {
     const storage = fakeUploads();
     storage.control.refuse.set(1, 500);
 
     await expect(uploadReviewPhotos([dataUrl("a")], SHOP_DOMAIN)).rejects.toThrow();
+
+    expect(storage.deleted).toEqual([storage.attempted]);
+    expect(storage.attempted).toHaveLength(1);
+  });
+
+  it("removes nothing when the first photo is rejected before any upload", async () => {
+    const storage = fakeUploads();
+
+    await expect(
+      uploadReviewPhotos(["data:text/plain;base64,YQ=="], SHOP_DOMAIN),
+    ).rejects.toThrow("Unsupported image type");
 
     expect(storage.deleted).toEqual([]);
   });
@@ -241,7 +270,7 @@ describe("the storefront submit route with photos", () => {
       status: 400,
       body: { error: "Photo storage refused the upload." },
     });
-    expect(storage.deleted).toEqual([storage.uploaded]);
+    expect(storage.deleted).toEqual([storage.attempted]);
     expect(await usage()).toBe(0n);
   });
 });

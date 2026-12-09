@@ -40,6 +40,7 @@ async function uploadOne(
   dataUrl: string,
   shopDomain: string,
   signal: AbortSignal,
+  attempting: string[],
 ): Promise<UploadedPhoto> {
   const supabaseUrl = process.env.SUPABASE_URL;
   const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -61,6 +62,8 @@ async function uploadOne(
   }
 
   const path = `${shopDomain}/${crypto.randomUUID()}.${extension}`;
+  // Named before the request, so a failure or timeout can still remove it.
+  attempting.push(path);
   // The caller's deadline, shared by every photo of the submission; it covers
   // the answer's body too, as a storefront form must not hang on storage.
   try {
@@ -148,13 +151,19 @@ export async function uploadReviewPhotos(
   const capped = dataUrls.slice(0, MAX_PHOTOS_PER_REVIEW);
   const signal = AbortSignal.timeout(uploadLimit.ms);
   const uploaded: UploadedPhoto[] = [];
+  const attempting: string[] = [];
 
   try {
     for (const dataUrl of capped) {
-      uploaded.push(await uploadOne(dataUrl, shopDomain, signal));
+      uploaded.push(await uploadOne(dataUrl, shopDomain, signal, attempting));
     }
   } catch (error) {
-    await discardUploadedPhotos(uploaded.map((u) => u.path));
+    // Also the photo in flight: a timeout or a dropped answer may have left
+    // it in the bucket, where no review would point to it and customer
+    // redaction would never find it. Removing a path that does not exist is
+    // harmless. If Storage finishes that upload after this delete, the object
+    // stays: a race this cannot close.
+    await discardUploadedPhotos(attempting);
     throw error;
   }
 
