@@ -16,6 +16,14 @@
 -- while every storefront photo read queues behind the migration. Deploy when
 -- no import is running. No lock_timeout on purpose: a failed migration would
 -- block every later deploy (P3009) until resolved by hand.
+--
+-- Lock order: "Shop" first, then "ReviewPhoto", as the app does (a plan
+-- downgrade and a shop redaction lock the shop and then its photos). Taking
+-- them the other way round, the foreign key below would wait for "Shop" while
+-- holding "ReviewPhoto", and a deadlock would make this migration the loser.
+
+-- Same order as the app: Shop before ReviewPhoto.
+LOCK TABLE "Shop" IN SHARE ROW EXCLUSIVE MODE;
 
 -- AlterTable
 ALTER TABLE "ReviewPhoto" ADD COLUMN "shopId" TEXT;
