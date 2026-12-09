@@ -77,11 +77,13 @@ describe("photo upload", () => {
     uploadLimit.ms = 20;
     vi.stubGlobal(
       "fetch",
-      vi.fn(
-        (_url: string, init: RequestInit) =>
-          new Promise((_, reject) =>
-            init.signal?.addEventListener("abort", () => reject(init.signal?.reason)),
-          ),
+      vi.fn((_url: string, init: RequestInit) =>
+        // The cleanup of the photo in flight is a DELETE, and answers at once.
+        init.method === "DELETE"
+          ? Promise.resolve(Response.json([]))
+          : new Promise((_, reject) =>
+              init.signal?.addEventListener("abort", () => reject(init.signal?.reason)),
+            ),
       ),
     );
 
