@@ -1,8 +1,8 @@
 import { Prisma, type StorageDeletionKind } from "@prisma/client";
 import db from "../db.server";
+import { describeFailure } from "../utils/safe-log.server";
 import {
   type AdminForShop,
-  describeFailure,
   offlineAdmin,
 } from "./photo-copy-runner.server";
 import {
@@ -44,6 +44,9 @@ const RETRY_WAITS = [MINUTE, 10 * MINUTE, HOUR, 6 * HOUR, DAY];
  *  is not an attempt. */
 const PAUSE = MINUTE;
 const STUCK_AFTER = 7 * DAY;
+/** How far before a folder deletion was asked for a file may be created and
+ *  still be left alone as new. */
+const NEW_FILE_MARGIN = 5 * MINUTE;
 const WARN_EVERY = DAY;
 const KEEP_DONE_FOR = 30 * DAY;
 
@@ -75,6 +78,8 @@ type Claimed = {
   attempts: number;
   lastWarnedAt: Date | null;
   createdAt: Date;
+  /** Taking it was its 7-day warning, due and now written. */
+  warned: boolean;
 };
 
 type Outcome =
@@ -92,23 +97,33 @@ const timestamp = (date: Date) => Prisma.sql`${date}::timestamp(3)`;
 const later = (date: Date, ms: number) => new Date(date.getTime() + ms);
 
 /** Takes the deletion that has been due longest, and keeps other passes off it
- *  until `lease`. */
+ *  until `lease`. One that has gone on for 7 days gets its warning here, at
+ *  most once a day, in the same write: a deletion whose every pass dies before
+ *  it records an outcome would otherwise never be reported. */
 async function claim(now: Date, lease: Date): Promise<Claimed | null> {
-  // = ANY(ARRAY(...)) and not IN (...): the subquery then runs exactly once,
-  // whatever the plan, so LIMIT and SKIP LOCKED mean what they say.
+  // MATERIALIZED: the row is picked and locked exactly once, whatever the
+  // plan, so LIMIT and SKIP LOCKED mean what they say. `warn` is read from the
+  // row as locked, so two passes cannot both warn.
   const [row] = await db.$queryRaw<Claimed[]>`
-    UPDATE "StorageDeletion" SET "nextAttemptAt" = ${timestamp(lease)}
-    WHERE "id" = ANY(ARRAY(
-      SELECT d."id"
+    WITH due AS MATERIALIZED (
+      SELECT d."id",
+        (d."createdAt" < ${timestamp(later(now, -STUCK_AFTER))}
+          AND (d."lastWarnedAt" IS NULL
+            OR d."lastWarnedAt" <= ${timestamp(later(now, -WARN_EVERY))})) AS "warn"
       FROM "StorageDeletion" d
       WHERE d."doneAt" IS NULL
         AND d."nextAttemptAt" <= ${timestamp(now)}
       ORDER BY d."nextAttemptAt", d."id"
       LIMIT 1
       FOR UPDATE OF d SKIP LOCKED
-    ))
-    RETURNING "id", "kind"::text AS "kind", "shopDomain", "prefix", "paths", "fileIds",
-      "attempts", "lastWarnedAt", "createdAt"`;
+    )
+    UPDATE "StorageDeletion" s
+    SET "nextAttemptAt" = ${timestamp(lease)},
+      "lastWarnedAt" = CASE WHEN due."warn" THEN ${timestamp(now)} ELSE s."lastWarnedAt" END
+    FROM due
+    WHERE s."id" = due."id"
+    RETURNING s."id", s."kind"::text AS "kind", s."shopDomain", s."prefix", s."paths",
+      s."fileIds", s."attempts", s."lastWarnedAt", s."createdAt", due."warn" AS "warned"`;
   return row ?? null;
 }
 
@@ -138,8 +153,36 @@ async function releaseBytes(bytes: number, now: Date): Promise<void> {
     WHERE "id" = 'global'`;
 }
 
-/** Deletes the shop's folder a page at a time: what was deleted no longer
- *  lists, so the listing always starts at the beginning, until it is empty. */
+/** A file that was in the folder when the deletion was asked for. One created
+ *  later belongs to the shop as reinstalled, and is not ours to delete. The
+ *  line is drawn NEW_FILE_MARGIN early, because Storage's clock is not ours:
+ *  a file just uploaded by a reinstalled shop stays safe, and an old one
+ *  cannot be that recent, since shop/redact comes 48 hours after the
+ *  uninstall. A file Storage gives no date for counts as old: a missing date
+ *  is an anomaly, not a sign that the file is new. */
+function isFromBefore(file: { createdAt: Date | null }, row: Claimed): boolean {
+  return (
+    file.createdAt === null ||
+    file.createdAt.getTime() <= row.createdAt.getTime() - NEW_FILE_MARGIN
+  );
+}
+
+/** Deletes the shop's folder a page at a time, the oldest files first. Done
+ *  when it is empty, or holds only files from after the deletion was asked
+ *  for: a shop that reinstalled keeps its new photos.
+ *
+ *  What was deleted no longer lists, but what was left alone (new files, and
+ *  Storage's folder rows) still sits at the start of the listing, so each page
+ *  is asked for past `kept` entries. Both the "page was short" test and
+ *  `kept` count raw entries, folder rows included, as Storage applies the
+ *  page size and offset to them too.
+ *
+ *  Limits: `kept` is not stored, so every pass restarts at offset 0 and pages
+ *  past the new files again; a very large folder of new files may need more
+ *  than one run to get past them. And if removeObjects removes only some of
+ *  the files it was given, the ones it missed still sit at the start of the
+ *  listing but are not in `kept`, so the offset runs past them: they are
+ *  skipped for the rest of this pass, and a later pass lists them again. */
 async function deleteFolder(
   row: Claimed,
   now: () => Date,
@@ -148,19 +191,33 @@ async function deleteFolder(
   if (!isShopDomain(row.shopDomain) || row.prefix !== `${row.shopDomain}/`) {
     return { type: "impossible", reason: "not the shop's own folder" };
   }
+  // Entries seen and left alone, which sit at the start of every later listing.
+  let kept = 0;
   for (;;) {
-    const files = await listObjects(row.prefix, PAGE);
-    if (files.length === 0) return { type: "done" };
+    const { files: listed, entries } = await listObjects(row.prefix, PAGE, {
+      sortBy: "created_at",
+      offset: kept,
+    });
+    const files = listed.filter((file) => isFromBefore(file, row));
+    kept += entries - files.length;
 
-    const { removed, bytes } = await removeObjects(
-      files.map((file) => file.path),
-    );
-    await releaseBytes(bytes, now());
-    if (removed === 0)
-      return { type: "failed", error: new NothingDeletedError() };
+    if (files.length === 0) {
+      // Oldest first, and a file with no date sorts last (and counts as old),
+      // so a page of new files that is not full means none is left; a full one
+      // may hide an old or undated file behind it: list on from the new ones.
+      if (entries < PAGE) return { type: "done" };
+    } else {
+      const { removed, bytes } = await removeObjects(
+        files.map((file) => file.path),
+      );
+      await releaseBytes(bytes, now());
+      if (removed === 0)
+        return { type: "failed", error: new NothingDeletedError() };
+    }
 
     // Between pages, so the lease and the caller's time are respected however
-    // big the folder is. The next pass carries on where this one stopped.
+    // big the folder is. Files deleted so far stay deleted for the next pass,
+    // but the skip over new files starts again from offset 0.
     const current = now();
     if (current >= stopAt) return { type: "paused", until: current };
   }
@@ -183,8 +240,9 @@ async function deletePaths(row: Claimed, now: () => Date): Promise<Outcome> {
   const folder = `${row.shopDomain}/`;
   const paths = row.paths.filter((path) => isInsideFolder(path, folder));
   const skipped = row.paths.length - paths.length;
-  if (skipped > 0) {
-    // A row should never hold one; deleting the rest is still right.
+  if (skipped > 0 && row.attempts === 0) {
+    // A row should never hold one; deleting the rest is still right. Once:
+    // every retry would only say it again.
     console.warn(
       `Storage deletion ${row.id} (${row.kind}) skipped ${skipped} paths outside the shop's folder.`,
     );
@@ -266,18 +324,11 @@ async function record(
             RETRY_WAITS[Math.min(row.attempts, RETRY_WAITS.length - 1)],
           ),
         };
-  const stuck = now.getTime() - row.createdAt.getTime() > STUCK_AFTER;
-  const warn =
-    stuck &&
-    (!row.lastWarnedAt ||
-      now.getTime() - row.lastWarnedAt.getTime() >= WARN_EVERY);
-  if (warn) data.lastWarnedAt = now;
 
   if (!(await settle(row, lease, data))) return false;
   if (outcome.type === "failed") {
     console.error(`${label} failed: ${describeFailure(outcome.error)}`);
   }
-  if (warn) console.warn(`${label} has not finished after 7 days.`);
   return false;
 }
 
@@ -311,6 +362,9 @@ export async function processStorageDeletions(
       const lease = later(claimedAt, LEASE);
       const row = await claim(claimedAt, lease);
       if (!row) break;
+      if (row.warned) {
+        console.warn(`Storage deletion ${row.id} (${row.kind}) has not finished after 7 days.`);
+      }
 
       const stopAt = new Date(Math.min(deadline.getTime(), lease.getTime()));
       const outcome = await carryOut(row, resolved, stopAt);

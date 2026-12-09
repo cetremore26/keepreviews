@@ -87,6 +87,7 @@ describe("importing photos", () => {
     await db.reviewPhoto.create({
       data: {
         reviewId: review.id,
+        shopId: review.shopId,
         url: "https://cdn.shopify.com/a.jpg?v=1",
         sourceUrl: "https://example.com/original.jpg",
         copyStatus: "COPIED",
@@ -105,6 +106,7 @@ describe("importing photos", () => {
     await db.reviewPhoto.create({
       data: {
         reviewId: review.id,
+        shopId: review.shopId,
         url: "https://cdn.shopify.com/a.jpg",
         sourceUrl: photoUrl(1),
         copyStatus: "COPIED",
@@ -123,6 +125,7 @@ describe("importing photos", () => {
     await db.reviewPhoto.create({
       data: {
         reviewId: review.id,
+        shopId: review.shopId,
         url: "https://cdn.shopify.com/a.jpg",
         sourceUrl: "https://photos.example.com/a.jpg?v=1",
         copyStatus: "COPIED",
@@ -142,12 +145,14 @@ describe("importing photos", () => {
       data: [
         {
           reviewId: review.id,
+          shopId: review.shopId,
           url: "https://cdn.shopify.com/a.jpg",
           sourceUrl: "https://photos.example.com/a.jpg?v=1",
           copyStatus: "COPIED" as const,
         },
         ...[1, 2, 3, 4].map((n) => ({
           reviewId: review.id,
+          shopId: review.shopId,
           url: photoUrl(n),
           sourceUrl: photoUrl(n),
           copyStatus: "PENDING" as const,
@@ -197,7 +202,7 @@ describe("importing photos", () => {
     await importFile(file(""));
     const review = await db.review.findFirstOrThrow();
     await db.reviewPhoto.create({
-      data: { reviewId: review.id, url: photoUrl(1) },
+      data: { reviewId: review.id, shopId: review.shopId, url: photoUrl(1) },
     });
 
     const result = await importFile(file(`${photoUrl(1)}|${photoUrl(2)}`));
@@ -269,6 +274,7 @@ describe("importing photos", () => {
     await db.reviewPhoto.createMany({
       data: [1, 2, 3].map((n) => ({
         reviewId: review.id,
+        shopId: review.shopId,
         url: `https://cdn.shopify.com/${n}.jpg`,
         sourceUrl: photoUrl(n),
         copyStatus: "COPIED" as const,

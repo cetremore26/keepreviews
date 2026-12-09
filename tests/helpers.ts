@@ -104,6 +104,34 @@ export async function resetDatabase() {
   await db.storageDeletion.deleteMany();
 }
 
+/**
+ * Leaves honest statistics behind after a test that loaded thousands of rows
+ * of one kind: a few rows of mixed copyStatus are analysed and then deleted,
+ * so pg_stats keeps more than one copyStatus value instead of whatever the
+ * load (or an empty table) made it say.
+ */
+export async function leaveHonestStatistics() {
+  await resetDatabase();
+  try {
+    const shop = await db.shop.create({ data: { domain: "statistics.myshopify.com" } });
+    await db.$executeRawUnsafe(
+      `INSERT INTO "Review" ("id","shopId","productId","rating","authorName","body","updatedAt")
+       SELECT 'stat'||g, '${shop.id}', '1', 5, 'Ana', 'x', now() FROM generate_series(1,50) g`,
+    );
+    await db.$executeRawUnsafe(
+      `INSERT INTO "ReviewPhoto" ("id","reviewId","url","copyStatus")
+       SELECT 'sp'||g, 'stat'||g, 'https://cdn.example.com/stat'||g,
+              (ARRAY['NONE','PENDING','SUBMITTED','COPIED','FAILED'])[1 + g % 5]::"PhotoCopyStatus"
+       FROM generate_series(1,50) g`,
+    );
+    await db.$executeRawUnsafe(`ANALYZE "Review"`);
+    await db.$executeRawUnsafe(`ANALYZE "ReviewPhoto"`);
+  } finally {
+    // Even if a statement above failed, the sample rows must not stay behind.
+    await resetDatabase();
+  }
+}
+
 /** The SQL of a migration under test, read from the repo so the test runs the
  *  file production will run rather than a copy of it. */
 function readMigration(nameSuffix: string): string {
@@ -124,6 +152,26 @@ export const readQueueImportedPhotosMigration = (): string[] =>
     .split(/;\s*$/m)
     .map((statement) => statement.trim())
     .filter(Boolean);
+
+/** The photo shop migration, one statement per entry, in file order. Unlike
+ *  the queue migration it holds a function whose body has semicolons of its
+ *  own, so a statement only ends outside a $$ ... $$ body. */
+export const readPhotoShopMigration = (): string[] => {
+  const statements: string[] = [];
+  let current: string[] = [];
+  let inBody = false;
+  for (const line of readMigration("_add_review_photo_shop").split(/\r?\n/)) {
+    if (!inBody && /^\s*--/.test(line)) continue;
+    current.push(line);
+    if ((line.match(/\$\$/g) ?? []).length % 2 === 1) inBody = !inBody;
+    if (!inBody && /;\s*$/.test(line)) {
+      statements.push(current.join("\n").trim().replace(/;$/, ""));
+      current = [];
+    }
+  }
+  if (current.join("").trim()) throw new Error("Unterminated statement in the migration");
+  return statements;
+};
 
 /** Runs a migration's statements one after another. */
 export async function runStatements(statements: string[]) {

@@ -3,26 +3,29 @@ import {
   listPhotoFailures,
   photoProgress,
   retryFailedPhotos,
+  type PhotoFailureRow,
   type PhotoProgress,
 } from "./photo-copy.server";
 import { startPhotoCopies } from "./photo-copy-runner.server";
 import { photoCard, type PhotoCard } from "../utils/photo-card";
+import { isReauthResponse } from "../utils/safe-log.server";
 
 /**
  * Where a shop's imported photos stand, for the card on the import page, and
  * what the card can ask for. Everything takes the shop (and domain) from the
  * caller's session, and reads or changes that shop's photos only. Apart
- * from the route so the import page's loader can use it too without taking
- * server code into the browser.
+ * from the route so the card's types can be imported without taking server
+ * code into the browser.
  */
 
-export type PhotoFailure = Awaited<ReturnType<typeof listPhotoFailures>>[number];
+export type PhotoFailure = PhotoFailureRow;
 
 export type PhotoStatus = {
   progress: PhotoProgress;
   card: PhotoCard;
-  /** Only when asked for: listing them costs a query the polls don't need. */
-  failures?: PhotoFailure[];
+  /** Only when asked for: listing them costs a query the polls don't need.
+   *  `more` when there are more than the rows listed. */
+  failures?: { rows: PhotoFailure[]; more: boolean };
 };
 
 /** The session's shop, with its plan: on Free the card says when saved photos
@@ -43,7 +46,7 @@ export async function readFilesGrant(scopes: ScopesApi): Promise<boolean | null>
     return granted.includes("write_files");
   } catch (error) {
     // The library's way of sending the merchant through auth again.
-    if (error instanceof Response && error.status >= 300 && error.status < 400) throw error;
+    if (isReauthResponse(error)) throw error;
     const name = error instanceof Error ? error.constructor.name : typeof error;
     console.error(`Could not read the shop's Files permission: ${name}`);
     return null;

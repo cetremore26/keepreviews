@@ -16,7 +16,7 @@ import { TitleBar } from "@shopify/app-bridge-react";
 
 import { authenticate } from "../shopify.server";
 import { getOrCreateShop } from "../models/shop.server";
-import { syncShopPlanFromShopify } from "../services/billing.server";
+import { syncPlanOrKeep } from "../services/plan-sync.server";
 import { getPlan } from "../config/plans.server";
 import db from "../db.server";
 
@@ -27,9 +27,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   // Self-heal against any missed billing webhook every time the merchant
   // opens the app — see app/services/billing.server.ts for why this can't
   // rely on webhooks alone.
-  const shop = await syncShopPlanFromShopify(session.shop, billing).catch(
-    () => shopRecord,
-  );
+  const shop = await syncPlanOrKeep(session.shop, billing, shopRecord);
 
   const [pendingCount, approvedCount, rejectedCount] = await Promise.all([
     db.review.count({ where: { shopId: shop.id, status: "PENDING" } }),

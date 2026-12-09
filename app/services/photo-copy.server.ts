@@ -29,7 +29,6 @@ const HOUR = 60 * MINUTE;
 
 const SUBMIT_BATCH = 50;
 const CHECK_BATCH = 100;
-const REVIEW_CHUNK = 1000;
 const LEASE = 10 * MINUTE;
 const FIRST_CHECK = 5 * SECOND;
 const MAX_CHECK_WAIT = 10 * MINUTE;
@@ -113,16 +112,6 @@ export function classifyCopyFailure(
   }
 }
 
-/**
- * Limits a query over "ReviewPhoto" p to one shop. A scalar subquery instead
- * of a join on purpose: the planner cannot turn it around, so it costs one
- * primary-key lookup per photo. With a join, statistics taken before a big
- * import make the planner expect a single photo and rescan all of the shop's
- * reviews for each of the thousands it finds.
- */
-const ofShop = (shopId: string) => Prisma.sql`
-  (SELECT r."shopId" FROM "Review" r WHERE r."id" = p."reviewId") = ${shopId}`;
-
 // Prisma stores DateTime as UTC in a timestamp without time zone, and the cast
 // keeps Postgres from reading the parameter in the session's time zone.
 const timestamp = (date: Date) => Prisma.sql`${date}::timestamp(3)`;
@@ -144,8 +133,8 @@ function isUniqueViolation(error: unknown): boolean {
  * is, because the unique index would reject it.
  *
  * This only exists for the deploy window, so it only looks at photos created
- * in the last 7 days; the (copyStatus, createdAt, id) index keeps that cheap
- * however many storefront photos (also NONE) other shops have.
+ * in the last 7 days; the (shopId, copyStatus, createdAt, id) index keeps
+ * that cheap however many storefront photos (also NONE) the shop has.
  *
  * Database errors here quote rows, and so photo URLs. None of them leaves
  * this function: a unique violation means another process queued the same
@@ -167,6 +156,8 @@ async function adoptUnqueuedPhotos(shopId: string, now: Date): Promise<void> {
 async function adopt(shopId: string, since: Date): Promise<void> {
   // shopsWithPhotosToCopy in photo-copy-runner.server.ts finds the shops with
   // photos to adopt by these same rules: change both together.
+  // It reaches the shop through Review on purpose (see there): a DISTINCT
+  // p."shopId" form triggers JIT when statistics are stale.
   const found = await db.$queryRaw<{ id: string }[]>`
     SELECT p."id"
     FROM "ReviewPhoto" p
@@ -174,8 +165,8 @@ async function adopt(shopId: string, since: Date): Promise<void> {
       AND p."createdAt" >= ${timestamp(since)}
       AND p."sourceUrl" IS NULL
       AND octet_length(p."url") <= 2048
-      AND (SELECT r."shopId" FROM "Review" r
-           WHERE r."id" = p."reviewId" AND r."source" = 'IMPORTED') = ${shopId}`;
+      AND p."shopId" = ${shopId}
+      AND (SELECT r."source" FROM "Review" r WHERE r."id" = p."reviewId") = 'IMPORTED'`;
   if (found.length === 0) return;
   const ids = found.map(({ id }) => id);
 
@@ -238,7 +229,7 @@ async function claim(
         WHERE p."copyStatus" = ${status}::"PhotoCopyStatus"
           AND p."sourceUrl" IS NOT NULL
           AND (p."nextAttemptAt" IS NULL OR p."nextAttemptAt" <= ${timestamp(now)})
-          AND ${ofShop(shopId)}
+          AND p."shopId" = ${shopId}
         ORDER BY p."createdAt", p."id"
         LIMIT ${limit}
         FOR UPDATE OF p SKIP LOCKED
@@ -486,7 +477,7 @@ async function remaining(
     FROM "ReviewPhoto" p
     WHERE p."copyStatus" IN ('PENDING', 'SUBMITTED')
       AND p."sourceUrl" IS NOT NULL
-      AND ${ofShop(shopId)}`;
+      AND p."shopId" = ${shopId}`;
   return row;
 }
 
@@ -535,72 +526,77 @@ export async function photoProgress(shopId: string): Promise<PhotoProgress> {
     sources: [],
   };
 
-  const reviews = await db.review.findMany({
-    where: { shopId },
-    select: { id: true, importMarketplace: true },
-  });
-  const idsBySource = new Map<ImportMarketplace | null, string[]>();
-  for (const { id, importMarketplace } of reviews) {
-    const ids = idsBySource.get(importMarketplace);
-    if (ids) ids.push(id);
-    else idsBySource.set(importMarketplace, [id]);
-  }
+  // Unlike the queue, this needs the shop's finished photos too: all of
+  // them, through the shop's index, and nobody else's. The review is looked
+  // up only for where the photo came from, once per photo, and a scalar
+  // subquery keeps it that way whatever the statistics say.
+  const groups = await db.$queryRaw<
+    {
+      source: ImportMarketplace | null;
+      copyStatus: PhotoCopyStatus;
+      keepVisible: boolean;
+      legacyVisible: boolean;
+      lastError: string | null;
+      count: number;
+    }[]
+  >`
+    SELECT (SELECT r."importMarketplace" FROM "Review" r WHERE r."id" = p."reviewId") AS "source",
+           p."copyStatus", p."keepVisible", p."legacyVisible", p."lastError",
+           count(*)::int AS "count"
+    FROM "ReviewPhoto" p
+    WHERE p."shopId" = ${shopId}
+      AND p."sourceUrl" IS NOT NULL
+    GROUP BY 1, 2, 3, 4, 5
+    ORDER BY 1`;
 
-  // Unlike the queue, this needs the shop's finished photos too, so ofShop
-  // would read every imported photo of every shop. Bounded lists of review
-  // ids instead of a join, as in setShopPlan and for ofShop's reason.
-  const unsavedSources: ImportMarketplace[] = [];
-  const recoverableSources: ImportMarketplace[] = [];
-  for (const [source, ids] of idsBySource) {
-    let unsaved = 0;
-    let recoverable = 0;
-    for (let i = 0; i < ids.length; i += REVIEW_CHUNK) {
-      const counts = await db.reviewPhoto.groupBy({
-        by: ["copyStatus", "keepVisible", "legacyVisible", "lastError"],
-        where: {
-          reviewId: { in: ids.slice(i, i + REVIEW_CHUNK) },
-          sourceUrl: { not: null },
-        },
-        _count: { _all: true },
-      });
-      for (const { copyStatus, keepVisible, legacyVisible, lastError, _count } of counts) {
-        const count = _count._all;
-        progress.total += count;
-        if (copyStatus === "COPIED") progress.saved += count;
-        if (copyStatus === "COPIED" && !keepVisible && !legacyVisible) progress.proOnly += count;
-        if (copyStatus === "PENDING" || copyStatus === "SUBMITTED") progress.waiting += count;
-        if (copyStatus === "FAILED") progress.failed += count;
-        if (copyStatus === "FAILED" && lastError !== REASONS.gone) recoverable += count;
-        if (copyStatus !== "COPIED") unsaved += count;
-      }
+  const unsavedSources = new Set<ImportMarketplace>();
+  const recoverableSources = new Set<ImportMarketplace>();
+  for (const { source, copyStatus, keepVisible, legacyVisible, lastError, count } of groups) {
+    progress.total += count;
+    if (copyStatus === "COPIED") progress.saved += count;
+    if (copyStatus === "COPIED" && !keepVisible && !legacyVisible) progress.proOnly += count;
+    if (copyStatus === "PENDING" || copyStatus === "SUBMITTED") progress.waiting += count;
+    if (copyStatus === "FAILED") progress.failed += count;
+    if (copyStatus === "FAILED" && lastError !== REASONS.gone) {
+      progress.failedRecoverable += count;
+      if (source) recoverableSources.add(source);
     }
-    if (source && unsaved > 0) unsavedSources.push(source);
-    if (source && recoverable > 0) recoverableSources.push(source);
-    progress.failedRecoverable += recoverable;
+    if (copyStatus !== "COPIED" && source) unsavedSources.add(source);
   }
-  progress.sources = progress.waiting > 0 ? unsavedSources : recoverableSources;
+  progress.sources = [...(progress.waiting > 0 ? unsavedSources : recoverableSources)];
   return progress;
 }
 
+export type PhotoFailureRow = {
+  id: string;
+  author: string;
+  productTitle: string | null;
+  reason: string;
+};
+
+/** The shop's newest failed photos, up to `limit`, and whether there are
+ *  more than that: one more is read to know, and left out. */
 export async function listPhotoFailures(
   shopId: string,
   limit = 200,
-): Promise<{ id: string; author: string; productTitle: string | null; reason: string }[]> {
-  const photos = await db.$queryRaw<{ id: string; reviewId: string; reason: string | null }[]>`
+): Promise<{ rows: PhotoFailureRow[]; more: boolean }> {
+  const found = await db.$queryRaw<{ id: string; reviewId: string; reason: string | null }[]>`
     SELECT p."id", p."reviewId", p."lastError" AS "reason"
     FROM "ReviewPhoto" p
     WHERE p."copyStatus" = 'FAILED'
       AND p."sourceUrl" IS NOT NULL
-      AND ${ofShop(shopId)}
+      AND p."shopId" = ${shopId}
     ORDER BY p."createdAt" DESC, p."id" DESC
-    LIMIT ${limit}`;
+    LIMIT ${limit + 1}`;
+  const more = found.length > limit;
+  const photos = found.slice(0, limit);
   const reviews = await db.review.findMany({
     where: { shopId, id: { in: photos.map((photo) => photo.reviewId) } },
     select: { id: true, authorName: true, productTitle: true },
   });
   const reviewById = new Map(reviews.map((review) => [review.id, review]));
 
-  return photos.flatMap(({ id, reviewId, reason }) => {
+  const rows = photos.flatMap(({ id, reviewId, reason }) => {
     const review = reviewById.get(reviewId);
     if (!review) return []; // deleted in between
     return {
@@ -610,6 +606,7 @@ export async function listPhotoFailures(
       reason: reason ?? REASONS.other,
     };
   });
+  return { rows, more };
 }
 
 /** Queues the shop's failed photos again, from scratch. Returns how many. */
@@ -620,5 +617,5 @@ export async function retryFailedPhotos(shopId: string): Promise<number> {
         "shopifyFileId" = NULL, "submittedAt" = NULL
     WHERE p."copyStatus" = 'FAILED'
       AND p."sourceUrl" IS NOT NULL
-      AND ${ofShop(shopId)}`;
+      AND p."shopId" = ${shopId}`;
 }

@@ -1,7 +1,7 @@
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import db from "../app/db.server";
 import { setShopPlan } from "../app/models/shop.server";
-import { SHOP_DOMAIN, resetDatabase } from "./helpers";
+import { SHOP_DOMAIN, leaveHonestStatistics, resetDatabase } from "./helpers";
 
 let shopId: string;
 
@@ -28,10 +28,9 @@ beforeEach(async () => {
 });
 
 afterAll(async () => {
-  await resetDatabase();
-  // Statistics of the emptied tables, as the runner's tests leave them too.
-  await db.$executeRawUnsafe(`ANALYZE "Review"`);
-  await db.$executeRawUnsafe(`ANALYZE "ReviewPhoto"`);
+  // Empties the tables and leaves statistics of mixed copyStatus values, not
+  // of the load.
+  await leaveHonestStatistics();
   await db.$disconnect();
 });
 
@@ -48,11 +47,10 @@ describe("downgrading a shop with many reviews", () => {
   );
 
   // Right after a big import the planner's statistics still say "almost no
-  // COPIED photos", which used to make the single UPDATE rescan the shop's
-  // reviews for every photo and blow the transaction timeout. The chunks keep
-  // each statement's work bounded even when the planner guesses wrong; the
-  // bound is loose on purpose, well below that timeout and well above the
-  // chunked run on a slow machine.
+  // COPIED photos", which used to make an UPDATE joined to the reviews rescan
+  // the shop's reviews for every photo and blow the transaction timeout. The
+  // photo's own shopId leaves nothing to join; the bound is loose on purpose,
+  // well below that timeout and well above the run on a slow machine.
   it(
     "stays fast when the statistics are stale",
     async () => {

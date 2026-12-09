@@ -1,5 +1,9 @@
 import { json, type ActionFunctionArgs } from "@remix-run/node";
-import { runAllPhotoCopies } from "../services/photo-copy-runner.server";
+import {
+  ListingFailedError,
+  runAllPhotoCopies,
+} from "../services/photo-copy-runner.server";
+import { describeFailure } from "../utils/safe-log.server";
 import { verifyCronSecret } from "../utils/cron-auth.server";
 
 /** The whole run gets a minute, shared by every shop's passes. Render's cron
@@ -20,9 +24,12 @@ export const action = async ({ request }: ActionFunctionArgs) => {
 
   try {
     return json(await runAllPhotoCopies(new Date(Date.now() + RUN_FOR_MS)));
-  } catch {
-    // Already logged without its details. Thrown on, Remix would log it again
-    // with whatever its message holds.
+  } catch (error) {
+    // Only what describeFailure gives: thrown on, Remix would log the error
+    // with whatever its message holds. A failed listing was logged already.
+    if (!(error instanceof ListingFailedError)) {
+      console.error(`Could not run the photo copies: ${describeFailure(error)}`);
+    }
     return new Response("Could not run the photo copies.", { status: 500 });
   }
 };

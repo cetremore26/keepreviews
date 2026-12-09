@@ -24,7 +24,7 @@ async function reviewWithPhotos(source: "IMPORTED" | "STOREFRONT", urls: string[
   // Distinct, ordered creation times so "keep the oldest" is unambiguous.
   for (const [i, url] of urls.entries()) {
     await db.reviewPhoto.create({
-      data: { reviewId: review.id, url, createdAt: new Date(2026, 0, 1, 0, 0, i) },
+      data: { reviewId: review.id, shopId, url, createdAt: new Date(2026, 0, 1, 0, 0, i) },
     });
   }
   return review.id;

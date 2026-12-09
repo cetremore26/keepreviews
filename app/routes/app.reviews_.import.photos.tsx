@@ -4,9 +4,11 @@ import { getOrCreateShop } from "../models/shop.server";
 import { photoIntent, pollPhotos, readFilesGrant } from "../services/photo-status.server";
 
 /**
- * The import page's photo card polls this while photos are waiting, with
- * ?failures=1 when the merchant asks why some failed, and posts the intents
- * "retry" and "start" here. Always for the session's shop.
+ * The import page's photo card asks this for its status when it is mounted
+ * and after an import (the page's loader does not count the photos), then
+ * polls it while photos are waiting, with ?failures=1 when the merchant asks
+ * why some failed. It posts the intents "retry" and "start" here. Always for
+ * the session's shop.
  */
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {

@@ -91,7 +91,7 @@ export async function submitReview(
       body,
       source: input.source,
       photos: {
-        create: photoUrls.map((url) => ({ url })),
+        create: photoUrls.map((url) => ({ url, shopId: input.shopId })),
       },
     },
     include: { photos: true },

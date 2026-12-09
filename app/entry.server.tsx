@@ -7,6 +7,7 @@ import {
 } from "@remix-run/node";
 import { isbot } from "isbot";
 import { addDocumentResponseHeaders } from "./shopify.server";
+import { describeFailure } from "./utils/safe-log.server";
 
 export const streamTimeout = 5000;
 
@@ -47,7 +48,7 @@ export default async function handleRequest(
         },
         onError(error) {
           responseStatusCode = 500;
-          console.error(error);
+          console.error(`Render error: ${describeFailure(error)}`);
         },
       }
     );

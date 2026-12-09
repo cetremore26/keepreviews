@@ -11,7 +11,7 @@
 export type AdminClient = {
   graphql: (
     query: string,
-    opts?: { variables?: Record<string, unknown> },
+    opts?: { variables?: Record<string, unknown>; signal?: AbortSignal },
   ) => Promise<Response>;
 };
 
@@ -136,16 +136,27 @@ function filesError(kind: Kind, status?: number): FilesError {
   );
 }
 
-/** One GraphQL call, with every failure turned into a FilesError. */
+/** How long one call to Shopify may take, answer included. Mutable so a test
+ *  need not wait 30 seconds. */
+export const filesCallLimit = { ms: 30_000 };
+
+const TIMEOUT_MESSAGE = "Shopify Files did not answer in time.";
+
+/** One GraphQL call, with every failure turned into a FilesError. A call that
+ *  takes longer than filesCallLimit is a plain FilesError, like any other
+ *  failure that says nothing about the request. */
 async function request(
   admin: AdminClient,
   query: string,
   variables: Record<string, unknown>,
 ): Promise<Record<string, any>> {
+  // Passed to the client, which cuts the answer's body short too.
+  const signal = AbortSignal.timeout(filesCallLimit.ms);
   let response: Response;
   try {
-    response = await admin.graphql(query, { variables });
+    response = await admin.graphql(query, { variables, signal });
   } catch (error) {
+    if (signal.aborted) throw new FilesError(TIMEOUT_MESSAGE);
     // A redirect is how authenticate.admin asks a loader to re-authenticate;
     // wrapping it would break that.
     if (error instanceof Response && error.status >= 300 && error.status < 400) {
@@ -161,6 +172,7 @@ async function request(
   try {
     body = await response.json();
   } catch {
+    if (signal.aborted) throw new FilesError(TIMEOUT_MESSAGE);
     throw filesError(null);
   }
   if (body.errors) throw filesError(kindFromGraphqlErrors(body.errors));
@@ -346,6 +358,26 @@ async function deleteChunk(admin: AdminClient, ids: string[]): Promise<void> {
   if (!payload) throw filesError(null);
 
   const userErrors = payload.userErrors ?? [];
+  if (userErrors.length === 0) return;
+
+  if (ids.length > 1) {
+    // A missing or locked id may have made Shopify reject the whole call, so
+    // do not trust the answer: ask again, alone, for every id it did not list
+    // as deleted. A failure does not stop the rest; the worst is thrown after.
+    const deleted = new Set(payload.deletedFileIds ?? []);
+    const failures: unknown[] = [];
+    for (const id of ids.filter((id) => !deleted.has(id))) {
+      try {
+        await deleteChunk(admin, [id]);
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+    throwWorst(failures);
+    return;
+  }
+
+  // One id: a missing file is simply gone; anything else means it is still there.
   const others = userErrors.filter((e) => e.code !== "FILE_DOES_NOT_EXIST");
   if (others.length > 0) {
     // NON_READY_STATE and FILE_LOCKED land here: the file is still there, so
@@ -353,16 +385,18 @@ async function deleteChunk(admin: AdminClient, ids: string[]): Promise<void> {
     const codes = [...new Set(others.map((e) => e.code ?? "UNKNOWN"))].join(", ");
     throw new FilesError(`Shopify could not delete files (${codes}).`);
   }
+}
 
-  if (userErrors.length > 0 && ids.length > 1) {
-    // A missing id may have made Shopify reject the whole call, so do not
-    // trust the answer: ask again, alone, for every id it did not list as
-    // deleted. A single missing id is simply gone.
-    const deleted = new Set(payload.deletedFileIds ?? []);
-    for (const id of ids.filter((id) => !deleted.has(id))) {
-      await deleteChunk(admin, [id]);
-    }
-  }
+/** Throws the worst of the failures (a redirect first, then access,
+ *  throttling, anything else); does nothing for none. */
+function throwWorst(failures: unknown[]): void {
+  if (failures.length === 0) return;
+  const rank = (e: unknown) => {
+    if (!(e instanceof FilesError)) return 0;
+    if (e instanceof FilesAccessError) return 1;
+    return e instanceof FilesThrottledError ? 2 : 3;
+  };
+  throw failures.sort((a, b) => rank(a) - rank(b))[0];
 }
 
 /** Deletes files. A file that no longer exists counts as deleted. One chunk
@@ -377,11 +411,5 @@ export async function deleteFiles(admin: AdminClient, ids: string[]): Promise<vo
       failures.push(error);
     }
   }
-  if (failures.length === 0) return;
-  const rank = (e: unknown) => {
-    if (!(e instanceof FilesError)) return 0;
-    if (e instanceof FilesAccessError) return 1;
-    return e instanceof FilesThrottledError ? 2 : 3;
-  };
-  throw failures.sort((a, b) => rank(a) - rank(b))[0];
+  throwWorst(failures);
 }

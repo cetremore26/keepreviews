@@ -9,7 +9,13 @@ import {
   ReviewValidationError,
 } from "../services/reviews.server";
 import { getPlan } from "../config/plans.server";
-import { uploadReviewPhotos, PhotoUploadError } from "../services/storage.server";
+import {
+  discardUnreferencedPhotos,
+  recordPhotoBytes,
+  uploadReviewPhotos,
+  PhotoUploadError,
+  type UploadedPhotos,
+} from "../services/storage.server";
 import { checkRateLimit, getClientIp } from "../utils/rate-limit.server";
 import { readJsonWithLimit, PayloadTooLargeError } from "../utils/http.server";
 
@@ -76,7 +82,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   // Photos are uploaded to storage BEFORE submitReview is called, but only
   // ever for a Pro shop — a Free-plan shop's upload attempt is rejected
   // here, not silently dropped after spending storage quota on it.
-  let photoUrls: string[] = [];
+  let photos: UploadedPhotos | null = null;
   const rawPhotos = Array.isArray(body.photos)
     ? body.photos.filter((p): p is string => typeof p === "string")
     : [];
@@ -89,7 +95,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       );
     }
     try {
-      photoUrls = await uploadReviewPhotos(rawPhotos, shopDomain);
+      photos = await uploadReviewPhotos(rawPhotos, shopDomain);
     } catch (error) {
       if (error instanceof PhotoUploadError) {
         return json({ error: error.message }, { status: 400 });
@@ -98,8 +104,9 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     }
   }
 
+  let review: Awaited<ReturnType<typeof submitReview>>;
   try {
-    const review = await submitReview(
+    review = await submitReview(
       {
         shopId: shop.id,
         productId: String(body.productId ?? ""),
@@ -111,20 +118,29 @@ export const action = async ({ request }: ActionFunctionArgs) => {
           typeof body.authorEmail === "string" ? body.authorEmail : null,
         body: String(body.body ?? ""),
         source: "STOREFRONT",
-        photoUrls,
+        photoUrls: photos?.urls ?? [],
       },
       shop.plan,
     );
 
-    return json({
-      ok: true,
-      reviewId: review.id,
-      status: review.status,
-    });
   } catch (error) {
+    // The review was probably not saved, but may have been (a connection lost
+    // after COMMIT): only photos no review uses are removed, and in the
+    // background, so a slow Storage does not hold the shopper.
+    if (photos) void discardUnreferencedPhotos(shop.id, photos);
     if (error instanceof ReviewValidationError) {
       return json({ error: error.message }, { status: 400 });
     }
     throw error;
   }
+
+  // Outside the try above: a stored review must never lose its photos because
+  // of the counter. Counted only now, as photos removed above were never kept.
+  if (photos) await recordPhotoBytes(photos.bytes);
+
+  return json({
+    ok: true,
+    reviewId: review.id,
+    status: review.status,
+  });
 };

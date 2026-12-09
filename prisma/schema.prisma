@@ -74,6 +74,7 @@ model Shop {
   updatedAt DateTime @updatedAt
 
   reviews            Review[]
+  reviewPhotos       ReviewPhoto[]
   reviewRequests     ReviewRequest[]
   reviewImportBatches ReviewImportBatch[]
 
@@ -245,6 +246,15 @@ model ReviewPhoto {
   reviewId String
   review   Review @relation(fields: [reviewId], references: [id], onDelete: Cascade)
 
+  // Always the review's shop, stored here so the copy queue of one shop
+  // reads only its own photos. The app passes it on every insert; a database
+  // trigger fills it from the review when an insert leaves it out (the
+  // previous app version, during a deploy) and refuses any other shop, on
+  // insert and on update. Prisma cannot declare triggers: see migration
+  // 20261209090000_add_review_photo_shop.
+  shopId String
+  shop   Shop   @relation(fields: [shopId], references: [id], onDelete: Cascade)
+
   // What the storefront shows. For a photo copied into the merchant's
   // Shopify Files this is the Shopify CDN URL; until then it is the URL the
   // CSV carried.
@@ -280,6 +290,9 @@ model ReviewPhoto {
   @@index([copyStatus, nextAttemptAt])
   // The copy queue, oldest first.
   @@index([copyStatus, createdAt, id])
+  // The same two, for one shop.
+  @@index([shopId, copyStatus, nextAttemptAt])
+  @@index([shopId, copyStatus, createdAt, id])
 }
 
 // One row per "please review your purchase" email we intend to send.

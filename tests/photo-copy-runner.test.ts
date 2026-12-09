@@ -2,10 +2,10 @@ import { Prisma } from "@prisma/client";
 import { SessionNotFoundError } from "@shopify/shopify-app-remix/server";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import db from "../app/db.server";
+import { describeFailure } from "../app/utils/safe-log.server";
 import { action as cronAction } from "../app/routes/cron.copy-review-photos";
 import { action as scopesUpdateAction } from "../app/routes/webhooks.app.scopes_update";
 import {
-  describeFailure,
   offlineAdmin,
   runAllPhotoCopies,
   runPhotoCopies,
@@ -66,9 +66,14 @@ async function photo(
   n: number | string,
   data: Partial<Prisma.ReviewPhotoUncheckedCreateInput> = {},
 ) {
+  const { shopId: shop } = await db.review.findUniqueOrThrow({
+    where: { id: reviewId },
+    select: { shopId: true },
+  });
   const created = await db.reviewPhoto.create({
     data: {
       reviewId,
+      shopId: shop,
       url: source(n),
       sourceUrl: source(n),
       copyStatus: "PENDING",
@@ -84,6 +89,7 @@ async function photos(shop: string, count: number) {
   await db.reviewPhoto.createMany({
     data: Array.from({ length: count }, (_, i) => ({
       reviewId,
+      shopId: shop,
       url: source(`${shop}-${i}`),
       sourceUrl: source(`${shop}-${i}`),
       copyStatus: "PENDING" as const,
@@ -368,6 +374,33 @@ describe("startPhotoCopies", () => {
 
     expect(calls).toBe(2);
     expect(admin.calls.scopes).toBe(2);
+  });
+
+  it("a start at any moment after the last pass's work runs once more", async () => {
+    // The loop's only pass finds no session, and a start comes a given number
+    // of microtasks later: while the loop is ending, or once it is over. Either
+    // way that start must lead to one more pass, never be lost in between.
+    for (let ticks = 0; ticks <= 60; ticks++) {
+      let calls = 0;
+      let started!: Promise<void>;
+      const adminFor = async () => {
+        calls += 1;
+        if (calls === 1) {
+          started = (async () => {
+            for (let i = 0; i < ticks; i++) await Promise.resolve();
+            startPhotoCopies(SHOP_DOMAIN, { adminFor });
+          })();
+        }
+        return null;
+      };
+
+      startPhotoCopies(SHOP_DOMAIN, { adminFor });
+      await whenPhotoCopiesIdle();
+      await started;
+      await whenPhotoCopiesIdle();
+
+      expect(calls, `a start ${ticks} microtasks after the pass`).toBe(2);
+    }
   });
 
   it("runs once more with a fresh deadline when its own is spent", async () => {

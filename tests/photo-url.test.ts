@@ -80,6 +80,63 @@ describe("parsePhotoUrls", () => {
   it("returns nothing for blank input", () => {
     expect(parsePhotoUrls("  ")).toEqual([]);
   });
+
+  describe("spaces inside a URL", () => {
+    it("encodes them as %20 and keeps the URL", () => {
+      expect(parsePhotoUrls("https://a.com/my photo.jpg")).toEqual([
+        "https://a.com/my%20photo.jpg",
+      ]);
+      expect(parsePhotoUrls("  https://a.com/a b.jpg  |https://a.com/c d.jpg")).toEqual([
+        "https://a.com/a%20b.jpg",
+        "https://a.com/c%20d.jpg",
+      ]);
+    });
+
+    it("does not otherwise touch the URL", () => {
+      expect(parsePhotoUrls("https://a.com/a%2Fb c.jpg?x=%41 y")).toEqual([
+        "https://a.com/a%2Fb%20c.jpg?x=%41%20y",
+      ]);
+    });
+
+    it("still rejects tabs and newlines", () => {
+      expect(parsePhotoUrls("https://a.com/a\tb.jpg|https://a.com/a\nb.jpg")).toEqual([]);
+    });
+
+    it("applies the limits to the encoded string", () => {
+      const prefix = "https://a.com/";
+      // 2,048 characters raw, but each space becomes three.
+      expect(parsePhotoUrls(prefix + "a" + " ".repeat(2000) + "a")).toEqual([]);
+      const fits = prefix + "a" + " ".repeat(670) + "a";
+      expect(parsePhotoUrls(fits)).toHaveLength(1);
+      // 2,047 characters raw, 2,049 once the space is encoded.
+      const tooLong = prefix + "a".repeat(2031) + " b";
+      expect(parsePhotoUrls(tooLong)).toEqual([]);
+    });
+  });
+
+  it("splits commas inside pipe-separated pieces too", () => {
+    expect(
+      parsePhotoUrls("https://a.com/1.jpg, https://a.com/2.jpg | https://a.com/3.jpg"),
+    ).toEqual(["https://a.com/1.jpg", "https://a.com/2.jpg", "https://a.com/3.jpg"]);
+  });
+
+  it("keeps commas that belong to a URL when a pipe is present", () => {
+    expect(
+      parsePhotoUrls("https://a.com/w_300,h_300/1.jpg | https://a.com/2.jpg,https://a.com/3.jpg"),
+    ).toEqual(["https://a.com/w_300,h_300/1.jpg", "https://a.com/2.jpg", "https://a.com/3.jpg"]);
+  });
+
+  it("drops variants of the same photo before applying the cap", () => {
+    const variants = Array.from({ length: 6 }, (_, i) => `https://cdn.shopify.com/a.jpg?v=${i}`);
+    const raw = [...variants, "https://cdn.shopify.com/b.jpg"].join("|");
+    expect(parsePhotoUrls(raw)).toEqual([variants[0], "https://cdn.shopify.com/b.jpg"]);
+  });
+
+  it("treats a raw-space and an encoded URL as the same photo", () => {
+    expect(
+      parsePhotoUrls("https://a.com/my photo.jpg|https://a.com/my%20photo.jpg"),
+    ).toEqual(["https://a.com/my%20photo.jpg"]);
+  });
 });
 
 describe("photoIdentity", () => {
@@ -89,6 +146,15 @@ describe("photoIdentity", () => {
     );
     expect(photoIdentity("https://a.com/a.jpg?id=1")).not.toBe(
       photoIdentity("https://a.com/a.jpg?id=2"),
+    );
+  });
+
+  it("treats %20 and a raw space as the same photo, so a re-upload does not duplicate", () => {
+    expect(photoIdentity("https://a.com/my photo.jpg")).toBe(
+      photoIdentity("https://a.com/my%20photo.jpg"),
+    );
+    expect(photoIdentity("https://a.com/p.jpg?name=my photo")).toBe(
+      photoIdentity("https://a.com/p.jpg?name=my%20photo"),
     );
   });
 

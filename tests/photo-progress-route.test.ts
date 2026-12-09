@@ -46,9 +46,14 @@ async function photo(
   data: Partial<Prisma.ReviewPhotoUncheckedCreateInput> = {},
 ) {
   const url = `https://example.com/photo-${++sequence}.jpg`;
+  const { shopId: shop } = await db.review.findUniqueOrThrow({
+    where: { id: reviewId },
+    select: { shopId: true },
+  });
   const created = await db.reviewPhoto.create({
     data: {
       reviewId,
+      shopId: shop,
       url,
       sourceUrl: url,
       copyStatus,
@@ -185,14 +190,17 @@ describe("photoStatus", () => {
 
     const status = await photoStatus(pro(), true, { failures: true });
     expect(status.card.kind).toBe("problems");
-    expect(status.failures).toEqual([
-      {
-        id: expect.any(String),
-        author: "Ana",
-        productTitle: "Linen Shirt",
-        reason: GONE_REASON,
-      },
-    ]);
+    expect(status.failures).toEqual({
+      rows: [
+        {
+          id: expect.any(String),
+          author: "Ana",
+          productTitle: "Linen Shirt",
+          reason: GONE_REASON,
+        },
+      ],
+      more: false,
+    });
     expect(JSON.stringify(status)).not.toMatch(/https?:/);
   });
 });
@@ -276,6 +284,31 @@ describe("readFilesGrant", () => {
         },
       }),
     ).rejects.toBe(redirect);
+  });
+
+  it("lets a 401 with the reauthorize header through, untouched", async () => {
+    const reauth = new Response(null, {
+      status: 401,
+      headers: { "X-Shopify-API-Request-Failure-Reauthorize-Url": "/auth/session-token" },
+    });
+    await expect(
+      readFilesGrant({
+        query: async () => {
+          throw reauth;
+        },
+      }),
+    ).rejects.toBe(reauth);
+  });
+
+  it("still answers null for a 401 without the header", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(
+      await readFilesGrant({
+        query: async () => {
+          throw new Response(null, { status: 401 });
+        },
+      }),
+    ).toBeNull();
   });
 });
 
@@ -361,7 +394,52 @@ describe("the progress route", () => {
     signedIn(granted(["write_files"]));
     await photo(await review(), "FAILED", GONE_REASON);
     const status = await get("?failures=1");
-    expect(status.failures).toHaveLength(1);
+    expect(status.failures?.rows).toHaveLength(1);
+    expect(status.failures?.more).toBe(false);
+  });
+
+  it("says there are more failures only past the 200 it lists", async () => {
+    signedIn(granted(["write_files"]));
+    const id = await review();
+    const fail = (count: number) =>
+      db.reviewPhoto.createMany({
+        data: Array.from({ length: count }, () => {
+          const url = `https://example.com/photo-${++sequence}.jpg`;
+          return { reviewId: id, shopId, url, sourceUrl: url, copyStatus: "FAILED" as const };
+        }),
+      });
+
+    await fail(200);
+    const exactly = await get("?failures=1");
+    expect(exactly.failures?.rows).toHaveLength(200);
+    expect(exactly.failures?.more).toBe(false);
+
+    await fail(1);
+    const past = await get("?failures=1");
+    expect(past.failures?.rows).toHaveLength(200);
+    expect(past.failures?.more).toBe(true);
+  });
+
+  it("answers what the import page's loader used to give the card", async () => {
+    // The page's loader no longer reads the progress or the permission: the
+    // card asks this route on mount, and must get what it got before.
+    const id = await review();
+    await photo(id, "COPIED");
+    await photo(id, "PENDING");
+    await photo(id, "FAILED", "Shopify couldn't download the photo.");
+    await photo(await review(otherShopId), "PENDING");
+    const shop = await db.shop.findUniqueOrThrow({ where: { id: shopId } });
+    expect(shop.plan).toBe("FREE");
+
+    signedIn(granted(["read_products", "write_files"]));
+    expect(await get()).toEqual(await photoStatus(shop, true));
+    signedIn(granted(["read_products"]));
+    expect(await get()).toEqual(await photoStatus(shop, false));
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    signedIn(async () => {
+      throw new TypeError("fetch failed");
+    });
+    expect(await get()).toEqual(await photoStatus(shop, null));
   });
 
   it("retries the session's shop only", async () => {

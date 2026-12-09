@@ -27,10 +27,18 @@ const photos = (count: number) => `${count} ${count === 1 ? "photo" : "photos"}`
 const NAMED_APPS = new Set(["JUDGE_ME", "LOOX"]);
 
 /**
+ * The app a warning names, from the sources of the photos it is about: only
+ * when every one of them came from Judge.me or from Loox. null for "your
+ * previous app".
+ */
+export function appToName(sources: readonly string[]): string | null {
+  return sources.length === 1 && NAMED_APPS.has(sources[0]) ? sourceLabel(sources[0]) : null;
+}
+
+/**
  * The warning while photos are waiting, from the sources of the unsaved ones.
- * An app is named only when every unsaved photo came from it. Photos from
- * marketplaces only have no app behind them to uninstall: what matters there
- * is that they are still served from the marketplace's address.
+ * Photos from marketplaces only have no app behind them to uninstall: what
+ * matters there is that they are still served from the marketplace's address.
  */
 export function photoWarning(sources: readonly string[], waiting: number): string | null {
   if (waiting === 0) return null;
@@ -40,10 +48,7 @@ export function photoWarning(sources: readonly string[], waiting: number): strin
       one ? "its" : "their"
     } original address.`;
   }
-  const app =
-    sources.length === 1 && NAMED_APPS.has(sources[0])
-      ? sourceLabel(sources[0])
-      : "your previous app";
+  const app = appToName(sources) ?? "your previous app";
   return `Don't uninstall ${app} yet: ${photos(waiting)} still ${one ? "lives" : "live"} there.`;
 }
 
@@ -64,10 +69,7 @@ export function photoProblemsWarning(
       one ? "its" : "their"
     } original address.`;
   }
-  const app =
-    sources.length === 1 && NAMED_APPS.has(sources[0])
-      ? sourceLabel(sources[0])
-      : "your previous app";
+  const app = appToName(sources) ?? "your previous app";
   return `Don't uninstall ${app} yet: ${photos(recoverable)} couldn't be saved and may still exist only there.`;
 }
 
@@ -150,6 +152,12 @@ export async function askForFilesAccess({
   if (answer.result === "granted-all") await start().catch(() => undefined);
 }
 
+/** What the import's success banner says of the photos it queued. */
+export function queuedLine(queued: number): string | null {
+  if (queued === 0) return null;
+  return `${photos(queued)} ${queued === 1 ? "was" : "were"} queued to be saved to your Shopify Files.`;
+}
+
 /** The line that goes with the "See why" and "Try again" buttons. */
 export function failedLine(failed: number): string | null {
   return failed > 0 ? `${photos(failed)} couldn't be saved.` : null;
@@ -164,8 +172,89 @@ export const POLL_FIRST_MS = 4000;
 export const POLL_MAX_MS = 30000;
 const POLL_BACKOFF = 1.5;
 
-export function shouldPoll(waiting: number, visible: boolean): boolean {
-  return waiting > 0 && visible;
+/** `waiting` is null until the card has its first status: until then it
+ *  keeps asking, so it never stays empty while photos wait. */
+export function shouldPoll(waiting: number | null, visible: boolean): boolean {
+  return (waiting === null || waiting > 0) && visible;
+}
+
+/** Whether the timer may send its poll: never while another status request
+ *  is in flight. It then sends nothing, and the answer in flight schedules
+ *  the next poll. */
+export function shouldStartPoll(inFlight: boolean): boolean {
+  return !inFlight;
+}
+
+/**
+ * Whether the status on show may be out of date: set on mount, after an
+ * import, after the merchant answers the permission request and after a
+ * retry, until an answer asked for after that is shown. `since` is the number
+ * of status requests sent before it, so request number `since + 1` is the
+ * first that can clear it. `hideFinished` after an import that queued photos:
+ * an old "all saved" would be false by then.
+ */
+export type Staleness = { since: number; hideFinished: boolean } | null;
+
+export function markStale(previous: Staleness, sent: number, hideFinished = false): Staleness {
+  return { since: sent, hideFinished: hideFinished || (previous?.hideFinished ?? false) };
+}
+
+/** What is left of `stale` once the answer to request number `order` is shown. */
+export function staleAfter(stale: Staleness, order: number): Staleness {
+  return stale && order > stale.since ? null : stale;
+}
+
+/** Whether the card shows at all with this status. Never an old "done" or
+ *  "problems" (or nothing) after an import that queued photos: the card waits
+ *  for fresh data instead, so an old failure count never sits next to the
+ *  "photos were queued" banner. Fresh data shows it again if still true. */
+export function cardShown(kind: PhotoCard["kind"], stale: Staleness): boolean {
+  if (kind === "hidden") return false;
+  return !((kind === "done" || kind === "problems") && stale?.hideFinished);
+}
+
+/** What a screen reader is told of the card: one fixed sentence per stage,
+ *  so it speaks when the stage changes and not at every number. */
+export function milestoneText(kind: PhotoCard["kind"]): string {
+  switch (kind) {
+    case "needs-permission":
+      return "Photos are waiting for access to your Shopify Files.";
+    case "saving":
+      return "Saving photos to your Shopify Files.";
+    case "problems":
+      return "Some photos couldn't be saved.";
+    case "done":
+      return "All photos are saved in your Shopify Files.";
+    default:
+      return "";
+  }
+}
+
+/**
+ * How long until the card asks for its status, or null for not at all. `now`
+ * is set on mount and after an import, for an answer at once; otherwise it
+ * polls at the pace `delay` keeps, and only while shouldPoll says so. While
+ * the status on show is `stale`, its `waiting` says nothing, so it polls as
+ * if nothing were known: a failed request after an import is tried again.
+ * A hidden page asks for nothing until it is visible again.
+ */
+export function nextPollIn({
+  waiting,
+  stale,
+  visible,
+  now,
+  delay,
+}: {
+  waiting: number | null;
+  stale: boolean;
+  visible: boolean;
+  now: boolean;
+  delay: number | null;
+}): number | null {
+  if (!visible) return null;
+  if (now) return 0;
+  if (!shouldPoll(stale ? null : waiting, visible)) return null;
+  return delay ?? POLL_FIRST_MS;
 }
 
 /** The wait before the next poll, from the last one (null before the first)

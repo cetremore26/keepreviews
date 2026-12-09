@@ -10,7 +10,7 @@ import {
 } from "../app/services/photo-copy.server";
 import { listAllReviewsForExport } from "../app/services/reviews.server";
 import { FilesError } from "../app/services/shopify-files.server";
-import { SHOP_DOMAIN, fakeFilesAdmin, resetDatabase } from "./helpers";
+import { SHOP_DOMAIN, fakeFilesAdmin, leaveHonestStatistics, resetDatabase } from "./helpers";
 
 const SECOND = 1000;
 const MINUTE = 60 * SECOND;
@@ -60,9 +60,14 @@ async function photo(
   n: number | string,
   data: Partial<Prisma.ReviewPhotoUncheckedCreateInput> = {},
 ) {
+  const { shopId: shop } = await db.review.findUniqueOrThrow({
+    where: { id: reviewId },
+    select: { shopId: true },
+  });
   const created = await db.reviewPhoto.create({
     data: {
       reviewId,
+      shopId: shop,
       url: source(n),
       sourceUrl: source(n),
       copyStatus: "PENDING",
@@ -131,8 +136,9 @@ afterAll(async () => {
   // next.
   await db.$executeRaw`REINDEX TABLE "Review"`;
   await db.$executeRaw`REINDEX TABLE "ReviewPhoto"`;
-  await db.$executeRaw`ANALYZE "Review"`;
-  await db.$executeRaw`ANALYZE "ReviewPhoto"`;
+  // Then a few rows of mixed copyStatus are analysed and deleted, so the
+  // statistics do not say "one status only".
+  await leaveHonestStatistics();
   await db.$disconnect();
 });
 
@@ -261,6 +267,7 @@ describe("a copy pass", () => {
     await db.reviewPhoto.createMany({
       data: Array.from({ length: 51 }, (_, i) => ({
         reviewId,
+        shopId,
         url: source(i),
         sourceUrl: source(i),
         copyStatus: "PENDING" as const,
@@ -270,6 +277,7 @@ describe("a copy pass", () => {
     await db.reviewPhoto.createMany({
       data: Array.from({ length: 101 }, (_, i) => ({
         reviewId,
+        shopId,
         url: source(`s${i}`),
         sourceUrl: source(`s${i}`),
         copyStatus: "SUBMITTED" as const,
@@ -323,6 +331,7 @@ describe("a copy pass", () => {
     await db.reviewPhoto.createMany({
       data: Array.from({ length: 51 }, (_, i) => ({
         reviewId,
+        shopId,
         url: source(`n${i}`),
         sourceUrl: source(`n${i}`),
         copyStatus: "PENDING" as const,
@@ -356,7 +365,7 @@ describe("a copy pass", () => {
       proOnly: 0,
       sources: [],
     });
-    expect(await listPhotoFailures(shopId)).toEqual([]);
+    expect(await listPhotoFailures(shopId)).toEqual({ rows: [], more: false });
     expect(await retryFailedPhotos(shopId)).toBe(0);
     expect(await allRows()).toEqual(before);
   });
@@ -388,6 +397,7 @@ describe("two passes", () => {
     await db.reviewPhoto.createMany({
       data: Array.from({ length: 60 }, (_, i) => ({
         reviewId,
+        shopId,
         url: source(i),
         sourceUrl: source(i),
         copyStatus: "PENDING" as const,
@@ -1038,9 +1048,10 @@ describe("failures", () => {
       shopifyFileId: null,
       submittedAt: null,
     });
-    expect(await listPhotoFailures(shopId)).toEqual([
-      { id, author: "Ana", productTitle: null, reason },
-    ]);
+    expect(await listPhotoFailures(shopId)).toEqual({
+      rows: [{ id, author: "Ana", productTitle: null, reason }],
+      more: false,
+    });
   });
 
   it("an error it does not know is tried again", async () => {
@@ -1356,7 +1367,7 @@ describe("another shop's photos", () => {
       proOnly: 0,
       sources: ["LOOX"],
     });
-    expect(await listPhotoFailures(shopId)).toEqual([]);
+    expect(await listPhotoFailures(shopId)).toEqual({ rows: [], more: false });
     expect(await retryFailedPhotos(shopId)).toBe(0);
     expect(await others()).toEqual(before);
     expect((await row(mine)).copyStatus).toBe("SUBMITTED");
@@ -1618,37 +1629,59 @@ describe("listPhotoFailures", () => {
     }
     await photo(reviewId, 4);
 
-    expect(await listPhotoFailures(shopId)).toEqual(
-      [ids[2], ids[1], ids[0]].map((id) => ({
+    expect(await listPhotoFailures(shopId)).toEqual({
+      rows: [ids[2], ids[1], ids[0]].map((id) => ({
         id,
         author: "Bo",
         productTitle: "Linen Shirt",
         reason: GONE_REASON,
       })),
-    );
-    expect((await listPhotoFailures(shopId, 2)).map((f) => f.id)).toEqual([ids[2], ids[1]]);
+      more: false,
+    });
+    const limited = await listPhotoFailures(shopId, 2);
+    expect(limited.rows.map((f) => f.id)).toEqual([ids[2], ids[1]]);
+    expect(limited.more).toBe(true);
   });
 
   it("does not let another shop's newer failures use up the limit", async () => {
     const mine = await photo(await review(), 1, { copyStatus: "FAILED", lastError: GONE_REASON });
     await photo(await review(otherShopId), 2, { copyStatus: "FAILED", lastError: GONE_REASON });
 
-    expect((await listPhotoFailures(shopId, 1)).map((f) => f.id)).toEqual([mine]);
+    expect(await listPhotoFailures(shopId, 1)).toEqual({
+      rows: [expect.objectContaining({ id: mine })],
+      more: false,
+    });
   });
 
-  it("stops at 200 unless told otherwise", async () => {
+  const failMany = async (count: number) => {
     const reviewId = await review();
     await db.reviewPhoto.createMany({
-      data: Array.from({ length: 201 }, (_, i) => ({
+      data: Array.from({ length: count }, (_, i) => ({
         reviewId,
+        shopId,
         url: source(i),
         sourceUrl: source(i),
         copyStatus: "FAILED" as const,
         lastError: OTHER_REASON,
       })),
     });
-    expect(await listPhotoFailures(shopId)).toHaveLength(200);
-    expect(await listPhotoFailures(shopId, 500)).toHaveLength(201);
+  };
+
+  it("gives all 200 and says there are no more when there are exactly 200", async () => {
+    await failMany(200);
+    const failures = await listPhotoFailures(shopId);
+    expect(failures.rows).toHaveLength(200);
+    expect(failures.more).toBe(false);
+  });
+
+  it("stops at 200 and says there are more when there are 201", async () => {
+    await failMany(201);
+    const failures = await listPhotoFailures(shopId);
+    expect(failures.rows).toHaveLength(200);
+    expect(failures.more).toBe(true);
+    const all = await listPhotoFailures(shopId, 500);
+    expect(all.rows).toHaveLength(201);
+    expect(all.more).toBe(false);
   });
 });
 
@@ -1727,7 +1760,8 @@ describe("a shop with many photos", () => {
 
       expect(pass.result).toMatchObject({ submitted: 50, waiting: 16_000 });
       expect(progress.result).toMatchObject({ total: 16_000, waiting: 16_000, sources: ["LOOX"] });
-      expect(failures.result).toHaveLength(200);
+      expect(failures.result.rows).toHaveLength(200);
+      expect(failures.result.more).toBe(true);
       expect(retry.result).toBe(15_950);
       for (const { elapsed } of [pass, progress, failures, retry]) {
         expect(elapsed).toBeLessThan(10_000);

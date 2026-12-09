@@ -2,6 +2,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import db from "../db.server";
 import { ADOPTION_WINDOW, copyPhotosForShop } from "./photo-copy.server";
 import type { AdminClient } from "./shopify-files.server";
+import { describeFailure } from "../utils/safe-log.server";
 
 /**
  * Who runs the photo copies, and when. Two ways in, both safe to overlap
@@ -97,31 +98,6 @@ function resolve(deps: RunnerDeps) {
   };
 }
 
-/**
- * What may be logged about a failure: its class, Prisma's code and an HTTP
- * status. Never its message, stack, cause or meta, which can quote a row and
- * so a photo's URL.
- */
-export function describeFailure(error: unknown): string {
-  if (error === null || typeof error !== "object") {
-    return error === null ? "null" : typeof error;
-  }
-  const name = error.constructor?.name;
-  const parts = [typeof name === "string" && /^[\w$]+$/.test(name) ? name : "Object"];
-
-  const { code, status, response } = error as {
-    code?: unknown;
-    status?: unknown;
-    response?: { code?: unknown; status?: unknown } | null;
-  };
-  if (typeof code === "string" && /^P\d{4}$/.test(code)) parts.push(`code ${code}`);
-  const http = [status, response?.status, response?.code].find(
-    (value): value is number => Number.isInteger(value),
-  );
-  if (http !== undefined) parts.push(`HTTP ${http}`);
-  return parts.join(", ");
-}
-
 function logFailure(domain: string, error: unknown) {
   console.error(`Photo copies for ${domain} stopped: ${describeFailure(error)}`);
 }
@@ -201,6 +177,11 @@ export async function runPhotoCopies(
  * The shops worth a pass: photos due in the queue, or photos the previous
  * version imported during a deploy, which only a pass adopts. The second half
  * has the same rules as adopt in photo-copy.server.ts: change both together.
+ * The adoption half reaches the shop through Review on purpose, not with
+ * SELECT DISTINCT p."shopId": that form plans as an ordered full index scan
+ * when statistics are stale, the cost passes jit_above_cost and JIT starts
+ * (measured 212-279 ms against 16-18 ms). With fresh statistics both forms
+ * are equal, and the trigger guarantees p."shopId" = r."shopId".
  * Both halves walk an index of the queue, so the cost follows what is
  * waiting, not how many photos are already done.
  *
@@ -221,17 +202,13 @@ async function shopsWithPhotosToCopy(now: Date): Promise<Shop[]> {
           AND se."isOnline" = false
           AND 'write_files' = ANY(string_to_array(replace(se."scope", ' ', ''), ','))
       )
-      AND (s."id" IN (
-        SELECT r."shopId"
-        FROM "Review" r
-        WHERE r."id" = ANY(ARRAY(
-          SELECT DISTINCT p."reviewId"
-          FROM "ReviewPhoto" p
-          WHERE p."copyStatus" IN ('PENDING', 'SUBMITTED')
-            AND p."sourceUrl" IS NOT NULL
-            AND (p."nextAttemptAt" IS NULL OR p."nextAttemptAt" <= ${now}::timestamp(3))
-        ))
-      )
+      AND (s."id" = ANY(ARRAY(
+        SELECT DISTINCT p."shopId"
+        FROM "ReviewPhoto" p
+        WHERE p."copyStatus" IN ('PENDING', 'SUBMITTED')
+          AND p."sourceUrl" IS NOT NULL
+          AND (p."nextAttemptAt" IS NULL OR p."nextAttemptAt" <= ${now}::timestamp(3))
+      ))
       OR s."id" IN (
         SELECT r."shopId"
         FROM "Review" r
@@ -253,6 +230,10 @@ async function shopsWithPhotosToCopy(now: Date): Promise<Shop[]> {
     ORDER BY s."domain"`;
 }
 
+/** The listing failed and runAllPhotoCopies has already logged it: a caller
+ *  that logs failures should not log this one again. */
+export class ListingFailedError extends Error {}
+
 /** The cron's pass over every shop with photos to copy, until `deadline`.
  *  `shops` is how many had any. */
 export async function runAllPhotoCopies(
@@ -265,7 +246,7 @@ export async function runAllPhotoCopies(
     shops = await resolved.listShops(resolved.now());
   } catch (error) {
     console.error(`Could not list the shops with photos to copy: ${describeFailure(error)}`);
-    throw new Error("Could not list the shops with photos to copy.");
+    throw new ListingFailedError("Could not list the shops with photos to copy.");
   }
   // A shop with a loop of its own in this process is left to it: that loop is
   // already doing the work, and two callers could refresh its token at once.
@@ -293,18 +274,24 @@ export function startPhotoCopies(domain: string, deps: RunnerDeps = {}): void {
     }
     const { now } = resolve(deps);
     const loop: Loop = { done: Promise.resolve(), again: false };
-    loop.done = (async () => {
-      let deadline = new Date(0);
-      do {
-        loop.again = false;
-        // The first run, or one asked for after the loop's time was spent.
-        if (now() >= deadline) deadline = new Date(now().getTime() + LOOP_LIMIT);
-        await runPhotoCopies(domain, deadline, deps);
-      } while (loop.again);
-    })()
-      .catch((error) => logFailure(domain, error))
-      .finally(() => running.delete(domain));
+    // In the map before the loop starts, so that its end always finds it.
     running.set(domain, loop);
+    loop.done = (async () => {
+      try {
+        let deadline = new Date(0);
+        do {
+          loop.again = false;
+          // The first run, or one asked for after the loop's time was spent.
+          if (now() >= deadline) deadline = new Date(now().getTime() + LOOP_LIMIT);
+          await runPhotoCopies(domain, deadline, deps);
+        } while (loop.again);
+      } finally {
+        // In the same step as the last look at `again`: a start that comes
+        // after it finds no loop and runs a new one, instead of asking this
+        // one for a run it would never make.
+        if (running.get(domain) === loop) running.delete(domain);
+      }
+    })().catch((error) => logFailure(domain, error));
   } catch (error) {
     logFailure(domain, error);
   }

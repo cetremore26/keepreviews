@@ -16,9 +16,7 @@ export async function sendEmail(params: {
   const from = process.env.REVIEW_REQUEST_FROM_EMAIL;
 
   if (!apiKey || !from) {
-    console.log(
-      `[email:dev-mode] Would send "${params.subject}" to ${params.to}`,
-    );
+    console.log("[email:dev-mode] Would send a review request email.");
     return;
   }
 

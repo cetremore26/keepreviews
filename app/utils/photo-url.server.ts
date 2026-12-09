@@ -40,6 +40,8 @@ function hasLoneSurrogate(value: string): boolean {
   return false;
 }
 
+const COMMA_BEFORE_URL = /,(?=\s*https?:\/\/)/i;
+
 function parseHttpUrl(value: string): URL | null {
   try {
     const url = new URL(value);
@@ -61,20 +63,33 @@ function parseHttpUrl(value: string): URL | null {
 export function parsePhotoUrls(raw: string, limit = MAX_PHOTOS_PER_REVIEW): string[] {
   if (!raw.trim()) return [];
 
-  const parts = raw.includes("|") ? raw.split("|") : raw.split(/,(?=\s*https?:\/\/)/i);
+  // A cell can mix both separators ("u1, u2 | u3"), so with a pipe each piece
+  // is still split on a comma that starts another URL.
+  // A literal ", http" inside a URL is split here too; accepted.
+  const parts = raw.includes("|")
+    ? raw.split("|").flatMap((piece) => piece.split(COMMA_BEFORE_URL))
+    : raw.split(COMMA_BEFORE_URL);
 
-  const urls = new Set<string>();
+  // Keyed by identity, first variant seen wins, and this happens before the
+  // cap: six `?v=` variants of one photo must not crowd out a different one.
+  const urls = new Map<string, string>();
   for (const part of parts) {
-    const candidate = part.trim();
+    const trimmed = part.trim();
+    // Checked on the raw value, before encoding: a tab or newline is not a
+    // space to fix but a sign the cell is not a URL.
+    if (hasControlCharacter(trimmed)) continue;
+    // A real CSV can hold a URL with a raw space. Encode only that, so the
+    // photo is kept; the limits apply to the string that will be stored.
+    const candidate = trimmed.replace(/ /g, "%20");
     if (candidate.length > MAX_URL_LENGTH) continue;
     if (Buffer.byteLength(candidate, "utf8") > MAX_URL_BYTES) continue;
-    if (hasControlCharacter(candidate)) continue;
     if (hasLoneSurrogate(candidate)) continue;
     if (!parseHttpUrl(candidate)) continue;
-    urls.add(candidate);
+    const identity = photoIdentity(candidate);
+    if (!urls.has(identity)) urls.set(identity, candidate);
   }
 
-  return [...urls].slice(0, limit);
+  return [...urls.values()].slice(0, limit);
 }
 
 /**

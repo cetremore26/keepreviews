@@ -1,4 +1,5 @@
 import db from "../db.server";
+import { describeFailure } from "../utils/safe-log.server";
 import { sendEmail } from "./email.server";
 
 const BATCH_SIZE = 50;
@@ -68,7 +69,9 @@ export async function sendDueReviewRequests() {
       });
       sent += 1;
     } catch (error) {
-      console.error(`Failed to send review request ${request.id}:`, error);
+      console.error(
+        `Failed to send review request ${request.id}: ${describeFailure(error)}`,
+      );
       failed += 1;
       await db.reviewRequest.updateMany({
         where: { id: request.id, sentAt: null },

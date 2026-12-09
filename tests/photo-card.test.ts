@@ -3,13 +3,21 @@ import {
   FILES_ACCESS_ERROR,
   POLL_FIRST_MS,
   POLL_MAX_MS,
+  appToName,
   askForFilesAccess,
   failedLine,
   nextPollDelay,
+  cardShown,
+  markStale,
+  milestoneText,
+  nextPollIn,
+  staleAfter,
   photoCard,
   photoWarning,
   progressChanged,
+  queuedLine,
   shouldPoll,
+  shouldStartPoll,
 } from "../app/utils/photo-card";
 import type { PhotoProgress } from "../app/services/photo-copy.server";
 
@@ -195,6 +203,21 @@ describe("photoCard problems warning", () => {
   });
 });
 
+describe("appToName", () => {
+  it("names Judge.me and Loox when every photo came from that one app", () => {
+    expect(appToName(["LOOX"])).toBe("Loox");
+    expect(appToName(["JUDGE_ME"])).toBe("Judge.me");
+  });
+
+  it("names nothing for any other app, a mix, or no known source", () => {
+    expect(appToName(["OTHER"])).toBeNull();
+    expect(appToName(["STAMPED"])).toBeNull();
+    expect(appToName(["ALIEXPRESS"])).toBeNull();
+    expect(appToName(["LOOX", "JUDGE_ME"])).toBeNull();
+    expect(appToName([])).toBeNull();
+  });
+});
+
 describe("photoWarning", () => {
   it("names Judge.me and Loox when every unsaved photo came from one of them", () => {
     expect(photoWarning(["LOOX"], 81)).toBe(
@@ -313,11 +336,103 @@ describe("failedLine", () => {
   });
 });
 
+describe("queuedLine", () => {
+  it("says how many photos an import queued, if any", () => {
+    expect(queuedLine(0)).toBeNull();
+    expect(queuedLine(1)).toBe("1 photo was queued to be saved to your Shopify Files.");
+    expect(queuedLine(12)).toBe("12 photos were queued to be saved to your Shopify Files.");
+  });
+});
+
 describe("polling", () => {
   it("polls only while photos are waiting and the page is visible", () => {
     expect(shouldPoll(3, true)).toBe(true);
     expect(shouldPoll(0, true)).toBe(false);
     expect(shouldPoll(3, false)).toBe(false);
+  });
+
+  it("keeps asking until the card has its first status", () => {
+    expect(shouldPoll(null, true)).toBe(true);
+    expect(shouldPoll(null, false)).toBe(false);
+  });
+
+  it("starts no poll while another request is in flight", () => {
+    expect(shouldStartPoll(false)).toBe(true);
+    expect(shouldStartPoll(true)).toBe(false);
+  });
+
+  it("asks at once on mount and after an import, then at the polling pace", () => {
+    const at = (data: Partial<Parameters<typeof nextPollIn>[0]>) =>
+      nextPollIn({ waiting: 3, stale: false, visible: true, now: false, delay: 9000, ...data });
+
+    // On mount: nothing known yet, asked for now.
+    expect(at({ waiting: null, stale: true, now: true, delay: null })).toBe(0);
+    // After an import, even when nothing was waiting before it.
+    expect(at({ waiting: 0, stale: true, now: true })).toBe(0);
+    // A first status that failed is asked for again at the polling pace.
+    expect(at({ waiting: null, stale: true, delay: 4000 })).toBe(4000);
+    expect(at({ waiting: null, stale: true, delay: 6000 })).toBe(6000);
+    // Waiting photos are polled at the pace so far, the first one at 4 s.
+    expect(at({})).toBe(9000);
+    expect(at({ delay: null })).toBe(POLL_FIRST_MS);
+    // A fresh answer that nothing is waiting: no more requests.
+    expect(at({ waiting: 0 })).toBeNull();
+    // A hidden page asks for nothing, not even what is due now.
+    expect(at({ visible: false })).toBeNull();
+    expect(at({ visible: false, now: true })).toBeNull();
+  });
+
+  it("keeps asking after an import whose first request failed", () => {
+    // The card showed "all saved" (nothing waiting) before 3 requests went
+    // out; then an import queued photos.
+    const stale = markStale(null, 3, true);
+    // The request sent at once fails: nothing new is shown, so the old
+    // "nothing waiting" must not stop the polls.
+    expect(nextPollIn({ waiting: 0, stale: stale !== null, visible: true, now: false, delay: 4000 })).toBe(4000);
+    // A later one also fails: it backs off, and goes on.
+    expect(nextPollIn({ waiting: 0, stale: stale !== null, visible: true, now: false, delay: 6000 })).toBe(6000);
+  });
+
+  it("keeps polling when the reload after a successful retry fails", () => {
+    // "Try again" queued the failed photos again after 7 requests; the card
+    // still shows the old "couldn't be saved", with nothing waiting.
+    const stale = markStale(null, 7);
+    expect(stale).not.toBeNull();
+    expect(nextPollIn({ waiting: 0, stale: true, visible: true, now: false, delay: 4000 })).toBe(4000);
+  });
+
+  it("stays old until an answer asked for after the change is shown", () => {
+    const stale = markStale(null, 3, true);
+    // Requests 1 to 3 went out before the import: their answers may predate it.
+    expect(staleAfter(stale, 2)).toBe(stale);
+    expect(staleAfter(stale, 3)).toBe(stale);
+    // Request 4 went out after it.
+    expect(staleAfter(stale, 4)).toBeNull();
+    expect(staleAfter(null, 1)).toBeNull();
+  });
+
+  it("keeps hiding a finished card when another change comes before a fresh answer", () => {
+    const afterImport = markStale(null, 3, true);
+    // The merchant then answers the permission request, after request 5.
+    expect(markStale(afterImport, 5)).toEqual({ since: 5, hideFinished: true });
+    expect(markStale(null, 5)).toEqual({ since: 5, hideFinished: false });
+  });
+
+  it("never shows an old finished card after an import queued photos", () => {
+    const afterImport = markStale(null, 3, true);
+    expect(cardShown("done", afterImport)).toBe(false);
+    expect(cardShown("hidden", afterImport)).toBe(false);
+    // Nor an old failure count next to the "photos were queued" banner.
+    expect(cardShown("problems", afterImport)).toBe(false);
+    // An old card that already says photos are waiting is still true.
+    expect(cardShown("saving", afterImport)).toBe(true);
+    expect(cardShown("needs-permission", afterImport)).toBe(true);
+    // Old for any other reason, or fresh: shown as it is.
+    expect(cardShown("done", markStale(null, 3))).toBe(true);
+    expect(cardShown("done", null)).toBe(true);
+    expect(cardShown("problems", markStale(null, 3))).toBe(true);
+    expect(cardShown("problems", null)).toBe(true);
+    expect(cardShown("hidden", null)).toBe(false);
   });
 
   it("starts at 4 s and backs off by half again up to 30 s while nothing changes", () => {
@@ -348,5 +463,33 @@ describe("polling", () => {
     expect(progressChanged(before, { ...before, saved: 5, waiting: 5 })).toBe(true);
     expect(progressChanged(before, { ...before, failed: 1, waiting: 5 })).toBe(true);
     expect(progressChanged(before, { ...before, total: 11, waiting: 7 })).toBe(true);
+  });
+});
+
+describe("milestoneText", () => {
+  it("has one fixed sentence per stage and none while hidden", () => {
+    expect(milestoneText("needs-permission")).toBe(
+      "Photos are waiting for access to your Shopify Files.",
+    );
+    expect(milestoneText("saving")).toBe("Saving photos to your Shopify Files.");
+    expect(milestoneText("problems")).toBe("Some photos couldn't be saved.");
+    expect(milestoneText("done")).toBe("All photos are saved in your Shopify Files.");
+    expect(milestoneText("hidden")).toBe("");
+  });
+
+  it("does not change with the numbers, only with the stage", () => {
+    const base = {
+      total: 10,
+      saved: 1,
+      waiting: 9,
+      failed: 0,
+      failedRecoverable: 0,
+      proOnly: 0,
+      sources: [],
+    } as PhotoProgress;
+    const a = photoCard(base, true, "PRO");
+    const b = photoCard({ ...base, saved: 5, waiting: 5 }, true, "PRO");
+    expect(a.title).not.toBe(b.title);
+    expect(milestoneText(a.kind)).toBe(milestoneText(b.kind));
   });
 });

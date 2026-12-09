@@ -6,6 +6,7 @@ import { getPlan, type PlanId } from "../config/plans.server";
 import { MAX_BODY_LENGTH, MAX_NAME_LENGTH } from "./reviews.server";
 import { cleanText } from "../utils/text.server";
 import { logAudit } from "../utils/audit-log.server";
+import { describeFailure } from "../utils/safe-log.server";
 import { normalizeProductId, toProductGid } from "../utils/product-id.server";
 import { MAX_PHOTOS_PER_REVIEW, photoIdentity, takeNewPhotoUrls } from "../utils/photo-url.server";
 import {
@@ -268,8 +269,7 @@ async function resolveProductHandles(
       }
     } catch (error) {
       console.error(
-        `Product handle lookup failed for a chunk of ${chunk.length} handles:`,
-        error,
+        `Product handle lookup failed for a chunk of ${chunk.length} handles: ${describeFailure(error)}`,
       );
       for (const handle of chunk) failed.add(handle);
     }
@@ -332,8 +332,7 @@ async function resolveProductsByLegacyId(
       }
     } catch (error) {
       console.error(
-        `Product id lookup failed for a chunk of ${chunk.length} ids:`,
-        error,
+        `Product id lookup failed for a chunk of ${chunk.length} ids: ${describeFailure(error)}`,
       );
       for (const id of chunk) failed.add(id);
     }
@@ -671,6 +670,7 @@ export async function importReviewsFromCsv(params: {
 
               return fresh.map((url) => ({
                 reviewId: review.id,
+                shopId: params.shopId,
                 url,
                 sourceUrl: url,
                 copyStatus: "PENDING" as const,
@@ -718,8 +718,7 @@ export async function importReviewsFromCsv(params: {
         })
         .catch((checkpointError) => {
           console.error(
-            "Failed to checkpoint import batch progress:",
-            checkpointError,
+            `Failed to checkpoint import batch ${batch.id}: ${describeFailure(checkpointError)}`,
           );
         });
     }
@@ -744,7 +743,9 @@ export async function importReviewsFromCsv(params: {
         },
       })
       .catch((updateError) => {
-        console.error("Failed to mark import batch as FAILED:", updateError);
+        console.error(
+          `Failed to mark import batch ${batch.id} as FAILED: ${describeFailure(updateError)}`,
+        );
       });
     throw error;
   }

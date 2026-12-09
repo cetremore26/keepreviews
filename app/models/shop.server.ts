@@ -19,8 +19,6 @@ export async function getShopByDomain(domain: string) {
   return db.shop.findUnique({ where: { domain } });
 }
 
-const MARK_CHUNK_SIZE = 1000;
-
 export async function setShopPlan(
   domain: string,
   plan: Plan,
@@ -70,27 +68,17 @@ export async function setShopPlan(
       // storefront; photos copied later, while on Free, stay hidden until the
       // shop is on PRO.
       //
-      // Marked in chunks of review ids rather than with one statement over
-      // the shop's photos: right after a big import the planner's statistics
-      // still describe a table with almost no COPIED rows, so it picks a plan
-      // that rescans the shop's reviews for every photo and the downgrade
-      // runs out of time. A bounded list of ids keeps each statement's work
-      // bounded even when the planner guesses wrong.
+      // One statement on the photos alone, through the (shopId, copyStatus,
+      // ...) index. Nothing to join: right after a big import the planner's
+      // statistics still describe a table with almost no COPIED rows, and a
+      // join with the shop's reviews then rescanned them for every photo
+      // until the downgrade ran out of time. The worst a stale guess can do
+      // here is read the table once.
       if (current.plan === "PRO") {
-        const reviews = await tx.review.findMany({
-          where: { shopId: current.id },
-          select: { id: true },
+        await tx.reviewPhoto.updateMany({
+          where: { shopId: current.id, copyStatus: "COPIED", keepVisible: false },
+          data: { keepVisible: true },
         });
-        for (let i = 0; i < reviews.length; i += MARK_CHUNK_SIZE) {
-          await tx.reviewPhoto.updateMany({
-            where: {
-              reviewId: { in: reviews.slice(i, i + MARK_CHUNK_SIZE).map((r) => r.id) },
-              copyStatus: "COPIED",
-              keepVisible: false,
-            },
-            data: { keepVisible: true },
-          });
-        }
       }
 
       return tx.shop.update({ where: { domain }, data });

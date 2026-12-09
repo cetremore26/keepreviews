@@ -33,7 +33,18 @@ export async function redactShop(shopDomain: string): Promise<void> {
         where: { kind: "SUPABASE_PREFIX", prefix: folder, doneAt: null },
         select: { id: true },
       });
-      if (!pending) {
+      if (pending) {
+        // The folder's deletion only takes files created before its row, and
+        // the shop may have reinstalled and uploaded since that row was
+        // written: it now covers them too. Its 7-day warning starts again.
+        // It is also due at once, which moves it off the lease a running pass
+        // holds: that pass, with the old cutoff, can no longer close it.
+        const now = new Date();
+        await tx.storageDeletion.update({
+          where: { id: pending.id },
+          data: { createdAt: now, nextAttemptAt: now },
+        });
+      } else {
         await tx.storageDeletion.create({
           data: { kind: "SUPABASE_PREFIX", shopDomain, prefix: folder },
         });
@@ -52,6 +63,14 @@ export async function redactCustomer(
 ): Promise<void> {
   const wanted = email.trim();
   if (!wanted) return;
+
+  // A domain that is not a shop's queues nothing at all, neither paths nor
+  // file ids: a row would hand it to the processor as a folder name or a
+  // session to look up. The customer's rows still go as before.
+  const queueFiles = isShopDomain(shopDomain);
+  if (!queueFiles) {
+    console.error("A customer redaction named a domain that is not a shop's.");
+  }
 
   await db.$transaction(async (tx) => {
     const shop = await tx.shop.findUnique({
@@ -102,12 +121,12 @@ export async function redactCustomer(
       if (photo.shopifyFileId) fileIds.add(photo.shopifyFileId);
     }
 
-    if (paths.size > 0 && isShopDomain(shopDomain)) {
+    if (queueFiles && paths.size > 0) {
       await tx.storageDeletion.create({
         data: { kind: "SUPABASE_PATHS", shopDomain, paths: [...paths] },
       });
     }
-    if (fileIds.size > 0) {
+    if (queueFiles && fileIds.size > 0) {
       await tx.storageDeletion.create({
         data: { kind: "SHOPIFY_FILES", shopDomain, fileIds: [...fileIds] },
       });

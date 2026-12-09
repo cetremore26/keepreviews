@@ -509,10 +509,72 @@ describe("deleteFiles", () => {
     const admin = fakeFilesAdmin();
     await deleteFiles(admin, []);
     expect(admin.calls.total).toBe(0);
-    // Ids that do not exist: a missing id is simply gone.
-    const ids = Array.from({ length: 251 }, (_, i) => `gid://shopify/MediaImage/${i + 1}`);
+    const ids = await readyFiles(admin, ...Array.from({ length: 251 }, (_, i) => i + 1));
+    const before = admin.calls.delete;
     await deleteFiles(admin, ids);
-    expect(admin.calls.delete).toBeGreaterThanOrEqual(2);
+    expect(admin.calls.delete - before).toBe(2);
+    expect(admin.files.size).toBe(0);
+  });
+
+  describe("a file that cannot be deleted does not stop the others", () => {
+    /** One file still processing (blocked), one gone, one deletable, in that order. */
+    async function blockedMissingDeletable(admin: ReturnType<typeof fakeFilesAdmin>) {
+      const ids = await readyFiles(admin, 1, 2, 3);
+      admin.setState(url(1), { fileStatus: "UPLOADED" });
+      admin.removeFile(ids[1]);
+      return ids;
+    }
+
+    it("still surfaces the blocked file's error and leaves that file in place", async () => {
+      const admin = fakeFilesAdmin();
+      const ids = await blockedMissingDeletable(admin);
+
+      const error = await deleteFiles(admin, ids).catch((e) => e);
+
+      expect(error).toBeInstanceOf(FilesError);
+      expect(error.message).toContain("NON_READY_STATE");
+      expect(admin.files.has(ids[2])).toBe(false);
+      expect(admin.files.has(ids[0])).toBe(true);
+    });
+
+    it("does the same when Shopify rejects the whole call", async () => {
+      const admin = fakeFilesAdmin();
+      admin.control.rejectWholeDeleteCall = true;
+      const ids = await blockedMissingDeletable(admin);
+
+      const error = await deleteFiles(admin, ids).catch((e) => e);
+
+      expect(error).toBeInstanceOf(FilesError);
+      expect(admin.files.has(ids[2])).toBe(false);
+      expect(admin.files.has(ids[0])).toBe(true);
+    });
+
+    it("keeps going past several blocked files and throws once", async () => {
+      const admin = fakeFilesAdmin();
+      admin.control.rejectWholeDeleteCall = true;
+      const ids = await readyFiles(admin, 1, 2, 3, 4);
+      admin.setState(url(1), { fileStatus: "UPLOADED" });
+      admin.setState(url(3), { fileStatus: "UPLOADED" });
+
+      const error = await deleteFiles(admin, ids).catch((e) => e);
+
+      expect(error).toBeInstanceOf(FilesError);
+      expect([...admin.files.keys()]).toEqual([ids[0], ids[2]]);
+    });
+
+    it("throws the worst failure when a retry is throttled and another is blocked", async () => {
+      const admin = fakeFilesAdmin();
+      admin.control.rejectWholeDeleteCall = true;
+      const ids = await readyFiles(admin, 1, 2, 3);
+      admin.setState(url(1), { fileStatus: "UPLOADED" });
+      // Call 1 is the whole chunk, call 2 the retry of the blocked file.
+      admin.throttleCall(admin.calls.total + 3);
+
+      const error = await deleteFiles(admin, ids).catch((e) => e);
+
+      expect(error).toBeInstanceOf(FilesThrottledError);
+      expect(admin.files.has(ids[2])).toBe(false);
+    });
   });
 
   it("goes on with the later chunks when one chunk fails, then throws once", async () => {

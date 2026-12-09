@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import { authenticate } from "../shopify.server";
 import { getOrCreateShop } from "../models/shop.server";
 import db from "../db.server";
+import { describeFailure } from "../utils/safe-log.server";
 
 /**
  * When an order is paid, schedule one "please review your purchase" email
@@ -108,7 +109,9 @@ async function fetchProductHandles(
       }
     }
   } catch (error) {
-    console.error("Failed to fetch product handles for review request:", error);
+    console.error(
+      `Failed to fetch product handles for review request: ${describeFailure(error)}`,
+    );
   }
 
   return handleById;
