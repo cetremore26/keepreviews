@@ -9,6 +9,7 @@ import {
   nextPollDelay,
   cardShown,
   markStale,
+  milestoneText,
   nextPollIn,
   staleAfter,
   photoCard,
@@ -421,12 +422,16 @@ describe("polling", () => {
     const afterImport = markStale(null, 3, true);
     expect(cardShown("done", afterImport)).toBe(false);
     expect(cardShown("hidden", afterImport)).toBe(false);
+    // Nor an old failure count next to the "photos were queued" banner.
+    expect(cardShown("problems", afterImport)).toBe(false);
     // An old card that already says photos are waiting is still true.
     expect(cardShown("saving", afterImport)).toBe(true);
     expect(cardShown("needs-permission", afterImport)).toBe(true);
     // Old for any other reason, or fresh: shown as it is.
     expect(cardShown("done", markStale(null, 3))).toBe(true);
     expect(cardShown("done", null)).toBe(true);
+    expect(cardShown("problems", markStale(null, 3))).toBe(true);
+    expect(cardShown("problems", null)).toBe(true);
     expect(cardShown("hidden", null)).toBe(false);
   });
 
@@ -458,5 +463,33 @@ describe("polling", () => {
     expect(progressChanged(before, { ...before, saved: 5, waiting: 5 })).toBe(true);
     expect(progressChanged(before, { ...before, failed: 1, waiting: 5 })).toBe(true);
     expect(progressChanged(before, { ...before, total: 11, waiting: 7 })).toBe(true);
+  });
+});
+
+describe("milestoneText", () => {
+  it("has one fixed sentence per stage and none while hidden", () => {
+    expect(milestoneText("needs-permission")).toBe(
+      "Photos are waiting for access to your Shopify Files.",
+    );
+    expect(milestoneText("saving")).toBe("Saving photos to your Shopify Files.");
+    expect(milestoneText("problems")).toBe("Some photos couldn't be saved.");
+    expect(milestoneText("done")).toBe("All photos are saved in your Shopify Files.");
+    expect(milestoneText("hidden")).toBe("");
+  });
+
+  it("does not change with the numbers, only with the stage", () => {
+    const base = {
+      total: 10,
+      saved: 1,
+      waiting: 9,
+      failed: 0,
+      failedRecoverable: 0,
+      proOnly: 0,
+      sources: [],
+    } as PhotoProgress;
+    const a = photoCard(base, true, "PRO");
+    const b = photoCard({ ...base, saved: 5, waiting: 5 }, true, "PRO");
+    expect(a.title).not.toBe(b.title);
+    expect(milestoneText(a.kind)).toBe(milestoneText(b.kind));
   });
 });

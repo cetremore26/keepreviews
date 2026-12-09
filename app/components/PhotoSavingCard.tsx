@@ -17,6 +17,7 @@ import {
   cardShown,
   failedLine,
   markStale,
+  milestoneText,
   nextPollDelay,
   nextPollIn,
   progressChanged,
@@ -26,6 +27,15 @@ import {
 } from "../utils/photo-card";
 
 const PROGRESS_URL = "/app/reviews/import/photos";
+
+const VISUALLY_HIDDEN = {
+  position: "absolute",
+  width: 1,
+  height: 1,
+  overflow: "hidden",
+  clip: "rect(0 0 0 0)",
+  whiteSpace: "nowrap",
+} as const;
 
 const RETRY_ERROR = "Couldn't retry the photos. Please try again in a moment.";
 
@@ -254,93 +264,104 @@ export function PhotoSavingCard({ imported }: { imported?: { photosQueued: numbe
     }
   };
 
-  if (!status) return null;
+  // Mounted from the first render, empty until the first status, so a screen
+  // reader has a region to watch. It says only the stage, and a card that is
+  // not shown says nothing.
+  const shownCard = status !== null && cardShown(status.card.kind, stale);
+  const liveRegion = (
+    <div style={VISUALLY_HIDDEN} role="status" aria-live="polite">
+      {status && shownCard ? milestoneText(status.card.kind) : ""}
+    </div>
+  );
+  if (!status || !shownCard) return liveRegion;
   const { card, progress } = status;
-  if (!cardShown(card.kind, stale)) return null;
 
   const percent = progress.total > 0 ? Math.floor((progress.saved / progress.total) * 100) : 0;
   // The problems title already says how many failed.
   const failedText = card.kind === "problems" ? null : failedLine(progress.failed);
 
   return (
-    <Card>
-      <BlockStack gap="300">
-        <Text as="h2" variant="headingMd">
-          Review photos
-        </Text>
-        <div id={titleId} role="status" aria-live="polite">
-          <Text as="p">{card.title}</Text>
-        </div>
-        {card.note && (
-          <Text as="p" tone="subdued">
-            {card.note}
+    <>
+      {liveRegion}
+      <Card>
+        <BlockStack gap="300">
+          <Text as="h2" variant="headingMd">
+            Review photos
           </Text>
-        )}
-        {card.kind !== "needs-permission" && (
-          <ProgressBar
-            progress={percent}
-            size="small"
-            tone={card.kind === "done" ? "success" : "highlight"}
-            ariaLabelledBy={titleId}
-          />
-        )}
-        {card.warning && <Banner tone="warning">{card.warning}</Banner>}
-        {card.kind === "needs-permission" && (
-          <div>
-            <Button
-              variant="primary"
-              loading={busy === "allow"}
-              disabled={busy !== null && busy !== "allow"}
-              onClick={allow}
-            >
-              Allow access to Shopify Files
-            </Button>
+          <div id={titleId}>
+            <Text as="p">{card.title}</Text>
           </div>
-        )}
-        {progress.failed > 0 && (
-          <InlineStack gap="300" blockAlign="center">
-            {failedText && <Text as="p">{failedText}</Text>}
-            <Button
-              variant="plain"
-              loading={busy === "why"}
-              disabled={busy !== null && busy !== "why"}
-              onClick={toggleFailures}
-              ariaExpanded={failures !== null}
-              ariaControls={tableId}
-            >
-              {failures ? "Hide reasons" : "See why"}
-            </Button>
-            <Button
-              loading={busy === "retry"}
-              disabled={busy !== null && busy !== "retry"}
-              onClick={retry}
-            >
-              Try again
-            </Button>
-          </InlineStack>
-        )}
-        <div id={tableId}>
-          {failures && failures.rows.length > 0 && (
-            <DataTable
-              columnContentTypes={["text", "text", "text"]}
-              headings={["Review by", "Product", "Why"]}
-              rows={failures.rows.map((failure) => [
-                failure.author,
-                failure.productTitle ?? "—",
-                failure.reason,
-              ])}
-              footerContent={
-                failures.more ? "Showing the 200 most recent." : undefined
-              }
-            />
-          )}
-          {failures && failures.rows.length === 0 && (
+          {card.note && (
             <Text as="p" tone="subdued">
-              No photos are failing right now.
+              {card.note}
             </Text>
           )}
-        </div>
-      </BlockStack>
-    </Card>
+          {card.kind !== "needs-permission" && (
+            <ProgressBar
+              progress={percent}
+              size="small"
+              tone={card.kind === "done" ? "success" : "highlight"}
+              ariaLabelledBy={titleId}
+            />
+          )}
+          {card.warning && <Banner tone="warning">{card.warning}</Banner>}
+          {card.kind === "needs-permission" && (
+            <div>
+              <Button
+                variant="primary"
+                loading={busy === "allow"}
+                disabled={busy !== null && busy !== "allow"}
+                onClick={allow}
+              >
+                Allow access to Shopify Files
+              </Button>
+            </div>
+          )}
+          {progress.failed > 0 && (
+            <InlineStack gap="300" blockAlign="center">
+              {failedText && <Text as="p">{failedText}</Text>}
+              <Button
+                variant="plain"
+                loading={busy === "why"}
+                disabled={busy !== null && busy !== "why"}
+                onClick={toggleFailures}
+                ariaExpanded={failures !== null}
+                ariaControls={tableId}
+              >
+                {failures ? "Hide reasons" : "See why"}
+              </Button>
+              <Button
+                loading={busy === "retry"}
+                disabled={busy !== null && busy !== "retry"}
+                onClick={retry}
+              >
+                Try again
+              </Button>
+            </InlineStack>
+          )}
+          <div id={tableId}>
+            {failures && failures.rows.length > 0 && (
+              <DataTable
+                columnContentTypes={["text", "text", "text"]}
+                headings={["Review by", "Product", "Why"]}
+                rows={failures.rows.map((failure) => [
+                  failure.author,
+                  failure.productTitle ?? "—",
+                  failure.reason,
+                ])}
+                footerContent={
+                  failures.more ? "Showing the 200 most recent." : undefined
+                }
+              />
+            )}
+            {failures && failures.rows.length === 0 && (
+              <Text as="p" tone="subdued">
+                No photos are failing right now.
+              </Text>
+            )}
+          </div>
+        </BlockStack>
+      </Card>
+    </>
   );
 }

@@ -204,12 +204,30 @@ export function staleAfter(stale: Staleness, order: number): Staleness {
   return stale && order > stale.since ? null : stale;
 }
 
-/** Whether the card shows at all with this status. Never an old "done" (or
- *  nothing) after an import that queued photos: the card waits for fresh
- *  data instead. */
+/** Whether the card shows at all with this status. Never an old "done" or
+ *  "problems" (or nothing) after an import that queued photos: the card waits
+ *  for fresh data instead, so an old failure count never sits next to the
+ *  "photos were queued" banner. Fresh data shows it again if still true. */
 export function cardShown(kind: PhotoCard["kind"], stale: Staleness): boolean {
   if (kind === "hidden") return false;
-  return !(kind === "done" && stale?.hideFinished);
+  return !((kind === "done" || kind === "problems") && stale?.hideFinished);
+}
+
+/** What a screen reader is told of the card: one fixed sentence per stage,
+ *  so it speaks when the stage changes and not at every number. */
+export function milestoneText(kind: PhotoCard["kind"]): string {
+  switch (kind) {
+    case "needs-permission":
+      return "Photos are waiting for access to your Shopify Files.";
+    case "saving":
+      return "Saving photos to your Shopify Files.";
+    case "problems":
+      return "Some photos couldn't be saved.";
+    case "done":
+      return "All photos are saved in your Shopify Files.";
+    default:
+      return "";
+  }
 }
 
 /**
