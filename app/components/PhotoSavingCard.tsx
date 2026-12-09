@@ -260,11 +260,13 @@ export function PhotoSavingCard({ imported }: { imported?: { photosQueued: numbe
   // not shown says nothing.
   const shownCard = status !== null && cardShown(status.card.kind, stale);
   const liveRegion = (
-    <div role="status" aria-live="polite">
-      <Text as="span" visuallyHidden>
+    // Inside the hidden text, so it takes no place (and no BlockStack gap) in
+    // the layout; Polaris hides it with a clip, so it is still announced.
+    <Text as="span" visuallyHidden>
+      <span role="status" aria-live="polite">
         {status && shownCard ? milestoneText(status.card.kind) : ""}
-      </Text>
-    </div>
+      </span>
+    </Text>
   );
   if (!status || !shownCard) return liveRegion;
   const { card, progress } = status;

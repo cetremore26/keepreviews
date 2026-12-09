@@ -77,20 +77,22 @@ describe("photo upload", () => {
     uploadLimit.ms = 20;
     vi.stubGlobal(
       "fetch",
-      vi.fn((_url: string, init: RequestInit) =>
-        // The cleanup of the photo in flight is a DELETE, and answers at once.
-        init.method === "DELETE"
-          ? Promise.resolve(Response.json([]))
-          : new Promise((_, reject) =>
-              init.signal?.addEventListener("abort", () => reject(init.signal?.reason)),
-            ),
+      vi.fn(
+        (_url: string, init: RequestInit) =>
+          // Hangs on the cleanup's DELETE too: the shopper must not wait for it.
+          new Promise((_, reject) =>
+            init.signal?.addEventListener("abort", () => reject(init.signal?.reason)),
+          ),
       ),
     );
+    const started = Date.now();
 
     const error = await uploadReviewPhotos([dataUrl], "shop.myshopify.com").catch((e) => e);
 
     expect(error).toBeInstanceOf(PhotoUploadError);
     expect(error.message).toBe("Photo storage did not answer in time.");
+    // The upload limit plus a margin, far under the cleanup's own 30 s.
+    expect(Date.now() - started).toBeLessThan(2000);
   });
 });
 

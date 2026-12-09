@@ -102,8 +102,10 @@ async function uploadOne(
 }
 
 /** Removes photos that were uploaded but belong to no stored review. Best
- *  effort: a failure is logged by class and status only, and never replaces
- *  the error that made the upload useless. */
+ *  effort: it never rejects; a failure is logged by class and status only, and
+ *  never replaces the error that made the upload useless. Callers on a
+ *  storefront request do not await it: a Storage that hangs would otherwise
+ *  hold the shopper for another call limit. */
 export async function discardUploadedPhotos(paths: string[]): Promise<void> {
   if (paths.length === 0) return;
   try {
@@ -111,6 +113,32 @@ export async function discardUploadedPhotos(paths: string[]): Promise<void> {
   } catch (error) {
     console.error(`Could not remove unused photos: ${describeFailure(error)}`);
   }
+}
+
+/** For a submission that threw after its photos were uploaded: the review may
+ *  still have been stored (a connection lost after COMMIT), and then its
+ *  photos must stay. Removes only the photos no ReviewPhoto row points to; if
+ *  that cannot be checked, removes none. Never rejects. */
+export async function discardUnreferencedPhotos(
+  photos: UploadedPhotos,
+): Promise<void> {
+  if (photos.paths.length === 0) return;
+  let referenced: Set<string>;
+  try {
+    const rows = await db.reviewPhoto.findMany({
+      where: { url: { in: photos.urls } },
+      select: { url: true },
+    });
+    referenced = new Set(rows.map((row) => row.url));
+  } catch (error) {
+    console.error(
+      `Could not check which photos are in use: ${describeFailure(error)}`,
+    );
+    return;
+  }
+  await discardUploadedPhotos(
+    photos.paths.filter((_, i) => !referenced.has(photos.urls[i])),
+  );
 }
 
 /** Adds stored photos to the running total of bytes in Storage. Called only
@@ -163,7 +191,7 @@ export async function uploadReviewPhotos(
     // redaction would never find it. Removing a path that does not exist is
     // harmless. If Storage finishes that upload after this delete, the object
     // stays: a race this cannot close.
-    await discardUploadedPhotos(attempting);
+    void discardUploadedPhotos(attempting);
     throw error;
   }
 

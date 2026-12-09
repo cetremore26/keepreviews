@@ -10,7 +10,7 @@ import {
 } from "../services/reviews.server";
 import { getPlan } from "../config/plans.server";
 import {
-  discardUploadedPhotos,
+  discardUnreferencedPhotos,
   recordPhotoBytes,
   uploadReviewPhotos,
   PhotoUploadError,
@@ -104,8 +104,9 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     }
   }
 
+  let review: Awaited<ReturnType<typeof submitReview>>;
   try {
-    const review = await submitReview(
+    review = await submitReview(
       {
         shopId: shop.id,
         productId: String(body.productId ?? ""),
@@ -122,20 +123,24 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       shop.plan,
     );
 
-    // Counted only now: photos removed below were never part of a review.
-    if (photos) await recordPhotoBytes(photos.bytes);
-
-    return json({
-      ok: true,
-      reviewId: review.id,
-      status: review.status,
-    });
   } catch (error) {
-    // The review was not saved, so nothing points at the photos just uploaded.
-    if (photos) await discardUploadedPhotos(photos.paths);
+    // The review was probably not saved, but may have been (a connection lost
+    // after COMMIT): only photos no review uses are removed, and in the
+    // background, so a slow Storage does not hold the shopper.
+    if (photos) void discardUnreferencedPhotos(photos);
     if (error instanceof ReviewValidationError) {
       return json({ error: error.message }, { status: 400 });
     }
     throw error;
   }
+
+  // Outside the try above: a stored review must never lose its photos because
+  // of the counter. Counted only now, as photos removed above were never kept.
+  if (photos) await recordPhotoBytes(photos.bytes);
+
+  return json({
+    ok: true,
+    reviewId: review.id,
+    status: review.status,
+  });
 };
