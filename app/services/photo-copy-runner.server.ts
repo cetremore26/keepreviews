@@ -179,6 +179,11 @@ export async function runPhotoCopies(
  * The shops worth a pass: photos due in the queue, or photos the previous
  * version imported during a deploy, which only a pass adopts. The second half
  * has the same rules as adopt in photo-copy.server.ts: change both together.
+ * The adoption half reaches the shop through Review on purpose, not with
+ * SELECT DISTINCT p."shopId": that form plans as an ordered full index scan
+ * when statistics are stale, the cost passes jit_above_cost and JIT starts
+ * (measured 212-279 ms against 16-18 ms). With fresh statistics both forms
+ * are equal, and the trigger guarantees p."shopId" = r."shopId".
  * Both halves walk an index of the queue, so the cost follows what is
  * waiting, not how many photos are already done.
  *
@@ -206,20 +211,24 @@ async function shopsWithPhotosToCopy(now: Date): Promise<Shop[]> {
           AND p."sourceUrl" IS NOT NULL
           AND (p."nextAttemptAt" IS NULL OR p."nextAttemptAt" <= ${now}::timestamp(3))
       ))
-      OR s."id" = ANY(ARRAY(
-        SELECT DISTINCT p."shopId"
-        FROM "ReviewPhoto" p
-        WHERE p."copyStatus" = 'NONE'
-          AND p."createdAt" >= ${since}::timestamp(3)
-          AND p."sourceUrl" IS NULL
-          AND octet_length(p."url") <= 2048
-          AND (SELECT r."source" FROM "Review" r WHERE r."id" = p."reviewId") = 'IMPORTED'
-          AND NOT EXISTS (
-            SELECT 1
-            FROM "ReviewPhoto" other
-            WHERE other."reviewId" = p."reviewId" AND other."sourceUrl" = p."url"
-          )
-      )))
+      OR s."id" IN (
+        SELECT r."shopId"
+        FROM "Review" r
+        WHERE r."source" = 'IMPORTED'
+          AND r."id" = ANY(ARRAY(
+            SELECT DISTINCT p."reviewId"
+            FROM "ReviewPhoto" p
+            WHERE p."copyStatus" = 'NONE'
+              AND p."createdAt" >= ${since}::timestamp(3)
+              AND p."sourceUrl" IS NULL
+              AND octet_length(p."url") <= 2048
+              AND NOT EXISTS (
+                SELECT 1
+                FROM "ReviewPhoto" other
+                WHERE other."reviewId" = p."reviewId" AND other."sourceUrl" = p."url"
+              )
+          ))
+      ))
     ORDER BY s."domain"`;
 }
 

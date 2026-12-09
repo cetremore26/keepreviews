@@ -156,6 +156,8 @@ async function adoptUnqueuedPhotos(shopId: string, now: Date): Promise<void> {
 async function adopt(shopId: string, since: Date): Promise<void> {
   // shopsWithPhotosToCopy in photo-copy-runner.server.ts finds the shops with
   // photos to adopt by these same rules: change both together.
+  // It reaches the shop through Review on purpose (see there): a DISTINCT
+  // p."shopId" form triggers JIT when statistics are stale.
   const found = await db.$queryRaw<{ id: string }[]>`
     SELECT p."id"
     FROM "ReviewPhoto" p
