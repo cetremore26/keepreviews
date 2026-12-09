@@ -118,7 +118,10 @@ export async function discardUploadedPhotos(paths: string[]): Promise<void> {
 /** For a submission that threw after its photos were uploaded: the review may
  *  still have been stored (a connection lost after COMMIT), and then its
  *  photos must stay. Removes only the photos no ReviewPhoto row points to; if
- *  that cannot be checked, removes none. Never rejects. */
+ *  that cannot be checked, removes none. Never rejects. One narrow race is
+ *  left: if the connection drops while COMMIT is in flight, this lookup can
+ *  run before the server finishes that COMMIT, see no rows and remove photos
+ *  the stored review then points to. */
 export async function discardUnreferencedPhotos(
   photos: UploadedPhotos,
 ): Promise<void> {

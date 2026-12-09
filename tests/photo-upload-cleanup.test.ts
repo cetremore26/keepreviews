@@ -58,8 +58,9 @@ function fakeUploads() {
 let errorSpy: ReturnType<typeof vi.spyOn>;
 
 /** Prisma's model delegates answer through a proxy, so vi.spyOn would leave
- *  an undefined property behind when restored. This puts a function over one
- *  method for the rest of the test and puts the original back afterwards. It can run once: `then` gets the real method. */
+ *  an undefined property behind when restored. This overrides only the first
+ *  call of one method; later calls reach the real method, and the original
+ *  is put back after the test. */
 const overridden: Array<() => void> = [];
 function overrideOnce<T extends object>(
   delegate: T,
